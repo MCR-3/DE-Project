@@ -1,3 +1,5 @@
+-- Q2. Are there "educational food deserts": Local Authorities that have highly-rated schools but zero
+-- food venues rated 4 or 5? Highly rated = school score of at least 75 out of 100 (working threshold).
 WITH authorities AS (
     SELECT DISTINCT
         local_authority_code,
@@ -15,13 +17,6 @@ JOIN authorities a
     ON s.la_code = a.local_authority_code
 
 WHERE s.score >= 75
-
-    AND EXISTS (
-        SELECT 1
-        FROM gold.v_venue_latest v
-        WHERE v.la_code = s.la_code
-    )
-
     AND NOT EXISTS (
         SELECT 1
         FROM gold.v_venue_latest v
@@ -31,4 +26,4 @@ WHERE s.score >= 75
 
 GROUP BY s.la_code, a.local_authority_name
 
-ORDER BY highly_rated_schools DESC
+ORDER BY highly_rated_schools DESC, a.local_authority_name

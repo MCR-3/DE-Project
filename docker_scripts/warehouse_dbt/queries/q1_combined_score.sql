@@ -1,3 +1,6 @@
+-- Q1. Which top 5 Local Authorities have the highest combined average score for both school ratings
+-- and food hygiene? Venues without a numeric rating (awaiting inspection, exempt) are left out of the
+-- hygiene average. The last column is the Hygiene Violation Rate KPI (share of venues rated 0-2).
 WITH schools AS (
     SELECT
         la_code,
@@ -9,7 +12,8 @@ WITH schools AS (
 venues AS (
     SELECT
         la_code,
-        AVG(score) AS hygiene_score
+        AVG(rating * 20.0) AS hygiene_score,
+        100.0 * AVG(CASE WHEN rating <= 2 THEN 1 ELSE 0 END) AS violation_rate
     FROM gold.v_venue_latest
     WHERE rating IS NOT NULL
     GROUP BY la_code
@@ -26,9 +30,8 @@ SELECT
     a.local_authority_name,
     ROUND(s.school_score, 1) AS school_score,
     ROUND(v.hygiene_score, 1) AS hygiene_score,
-    ROUND(
-        (s.school_score + v.hygiene_score) / 2, 1
-    ) AS combined_score
+    ROUND((s.school_score + v.hygiene_score) / 2, 1) AS combined_score,
+    ROUND(v.violation_rate, 1) AS hygiene_violation_rate
 
 FROM schools s
 JOIN venues v

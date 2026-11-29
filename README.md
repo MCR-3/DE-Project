@@ -406,7 +406,7 @@ All five analytical queries executed successfully.
 | Q1 – Combined score | Bath and North East Somerset and Leeds: 78.7 |
 | Q2 – Educational food deserts | No matching authorities |
 | Q3 – Failing venues near inadequate schools | 0% |
-| Q4 – Historical improvement | No comparable historical observations |
+| Q4 – Inspection age (days since the latest inspection, vs the median) | added 2026-11-30, see below |
 | Q5 – Geographic density | Yorkshire and the Humber: 0.33 awaiting venues per school |
 
 ### Design decisions and limitations
@@ -421,5 +421,7 @@ All five analytical queries executed successfully.
 - Public holiday information is not currently populated.
 - Sample results are not representative of England as a whole.
 - Production execution requires complete staging data (`STAGING_SAMPLE_PERCENT=100`). Sample and production warehouse databases should remain separate.
-- Q4 requires additional historical FSA observations to produce meaningful results.
-- Q2 and Q5 restrict analysis to authorities with observed FSA data, but this does not guarantee complete coverage.
+- Q1-Q5 follow the agreed query definitions (2026-11-30): Q1 scores hygiene as `rating * 20` and adds the Hygiene Violation Rate (share of venues rated 0-2); Q3 counts every failing venue (no postcode format filter); Q4 is the inspection-age question (it replaced the historical-improvement query); Q2 and Q5 no longer restrict to authorities with FSA data.
+- Q4's reference date is the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`), not a fixed date; school ages use the latest inspection of any type, venues awaiting inspection are left out.
+- Q2 and Q5 read every authority, so with sample data (a few FSA authorities) every authority without FSA data shows up in Q2 as a "food desert" and counts 0 venues in Q5. Only a full FSA run gives meaningful results.
+- The validation table above predates these changes (except Q4's row).

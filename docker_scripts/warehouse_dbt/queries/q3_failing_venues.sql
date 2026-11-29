@@ -1,3 +1,5 @@
+-- Q3. What percentage of failing food venues (rating 0 to 2) are located in the exact same postcode as
+-- an "Inadequate" rated school? Postcodes are normalised (upper case, one space) by staging.
 SELECT
     ROUND(
         100.0 * COUNT(*) FILTER (
@@ -14,7 +16,3 @@ SELECT
 FROM gold.v_venue_latest v
 
 WHERE v.rating <= 2
-    AND regexp_full_match(
-        v.postcode,
-        '[A-Z]{1,2}[0-9][A-Z0-9]? [0-9][A-Z]{2}'
-    )
