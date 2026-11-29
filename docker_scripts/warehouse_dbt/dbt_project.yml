@@ -1,0 +1,11 @@
+name: 'warehouse'
+version: '1.0.0'
+config-version: 2
+
+profile: 'warehouse'
+
+model-paths: ["models"]
+
+models:
+  warehouse:
+    +materialized: table

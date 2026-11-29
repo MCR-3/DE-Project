@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: staging
+    database: source_db
+    schema: staging
+    tables:
+      - name: stg_measure
+      - name: stg_ofsted_level
+      - name: stg_fsa_rating
+      - name: stg_fsa_score_descriptor
+      - name: stg_school
+      - name: stg_food_establishment
+      - name: stg_local_authority
+      - name: stg_business_type
+      - name: stg_ofsted_inspection
+      - name: stg_fsa_inspection
+      - name: stg_inspection_measure
+      - name: stg_postcode
+      - name: stg_load_log
