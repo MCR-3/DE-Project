@@ -52,7 +52,9 @@ init ─┬─ copy_raw_fsa ── reference ── establishments ─┬─ fsa
                                                       └─ scrape_postcodes ── load_postcodes ── copy_raw_postcodes ── geo ─┴─ finalize_postcodes
 ```
 
-(`finalize_fsa` and `finalize_ofsted` also wait for `geo`.)
+(`finalize_fsa` and `finalize_ofsted` also wait for `geo`.) After the three `finalize_*` tasks, `staging_done`
+does nothing but update the Airflow Asset `project_staging` (name in `dags/dag_names.py`) when all three
+succeeded; that Asset schedules the `warehouse_load` DAG.
 
 - **Schedule**: Mondays 08:00 UTC (after `fsa_landing`, Mondays 02:00) and the 14th 09:00 UTC (after
   `ofsted_landing`, 14th 06:00), plus manual runs. The landing DAGs do not trigger it (they stay independent,

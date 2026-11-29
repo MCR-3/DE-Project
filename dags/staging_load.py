@@ -12,6 +12,7 @@ are described in docs/staging/README.md:
   -> copy_raw_postcodes -> geo        step 4 (needs schools and establishments)
   ofsted_inspections, fsa_measures    step 5
   finalize_fsa / _ofsted / _postcodes step 6: reconcile, record in stg_load_log, delete the raw copy
+  staging_done                        marks the Asset that schedules warehouse_load (all finalize steps passed)
 
 The landing DAGs do not trigger it (they stay independent, see docs/adr/0001). It runs on its own after
 them, every Monday at 08:00 UTC (fsa_landing: Mondays 02:00) and on the 14th at 09:00 UTC (ofsted_landing:
@@ -25,11 +26,11 @@ import os
 from datetime import datetime, timedelta
 
 from airflow.providers.docker.operators.docker import DockerOperator
-from airflow.sdk import DAG, Connection, Param
+from airflow.sdk import DAG, Asset, Connection, Param, task
 from airflow.timetables.trigger import MultipleCronTriggerTimetable
 from docker.types import Mount
 
-from dag_names import STAGING_DAG_DISPLAY_NAME, STAGING_DAG_ID
+from dag_names import STAGING_ASSET_NAME, STAGING_DAG_DISPLAY_NAME, STAGING_DAG_ID
 
 # The containers are started by the host's Docker daemon (through docker.sock), so the bind-mount
 # source must be a path on the host, not one inside the Airflow containers. Set it in .env.
@@ -135,3 +136,9 @@ with DAG(
     [establishments, schools] >> scrape_postcodes >> load_postcodes >> copy_raw_postcodes >> geo >> finalize_postcodes
     # finalize removes the raw copy; geo reads staging tables only, but keep the sources finalized last
     geo >> [finalize_fsa, finalize_ofsted]
+
+    @task(outlets=[Asset(STAGING_ASSET_NAME)])
+    def staging_done():
+        """Nothing to do: succeeding updates the Asset, which starts warehouse_load."""
+
+    [finalize_fsa, finalize_ofsted, finalize_postcodes] >> staging_done()

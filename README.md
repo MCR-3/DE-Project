@@ -362,6 +362,16 @@ docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm wa
 
 The default warehouse database is stored at `data/warehouse/warehouse.duckdb`.
 
+### In Airflow: the `warehouse_load` DAG
+
+`dags/warehouse_load.py` runs the same `dbt build` in one `DockerOperator` task, `dbt_build`, with the
+credentials of the `project-db` connection. It has no clock: `staging_load` ends with a `staging_done` task
+that updates the Airflow Asset `project_staging` when every `finalize_*` step succeeded, and that Asset
+starts `warehouse_load` (Assets view in the UI: `staging_load` → `project_staging` → `warehouse_load`). It
+can also be triggered by hand. Param `include_sample` (unticked by default) also keeps sample runs and
+then writes `data/warehouse/warehouse_test.duckdb` instead, so test data never reaches the real warehouse.
+A failed model or data test fails the task. Build the `warehouse-dbt` image first.
+
 ### Testing with sample data
 
 ```bash
