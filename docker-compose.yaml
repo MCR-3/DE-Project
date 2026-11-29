@@ -126,6 +126,10 @@ services:
 
   project-mongo:
     image: mongo:8
+    # Cap the WiredTiger cache (default: 50% of (RAM - 1 GB), about 3.3 GB on a 7.6 GB Docker VM). It fills
+    # while staging reads a full FSA run and is not given back, which pushed whole-pipeline runs past the
+    # memory of the team's machines (see memorypb.md). Results are unchanged; reads may be a little slower.
+    command: ["--wiredTigerCacheSizeGB", "1"]
     environment:
       - MONGO_INITDB_ROOT_USERNAME=project
       - MONGO_INITDB_ROOT_PASSWORD=devpassword

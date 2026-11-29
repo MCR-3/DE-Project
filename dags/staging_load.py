@@ -44,6 +44,10 @@ POSTCODES_DIR = "/data/landing/postcodes"
 # An empty param (None from the trigger form, or "") gives `--run-id ""`, which the scripts read as
 # "every pending full run" / "the latest".
 FSA_RUN = "{{ params.fsa_run or '' }}"
+# Share of the FSA establishments and Ofsted schools that copy-raw keeps (deterministic by source key),
+# from .env; 5 by default because a full FSA run did not fit in the memory of smaller machines (memorypb.md).
+# Set STAGING_SAMPLE_PERCENT=100 in .env on a machine that can stage everything, then `docker compose up -d`.
+STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT") or "5"
 OFSTED_RUN = "{{ params.ofsted_run or '' }}"
 
 with DAG(
@@ -82,7 +86,7 @@ with DAG(
             mount_tmp_dir=False,
             command=list(args),
             environment={"DB_HOST": db_conn.host, "DB_PORT": str(db_conn.port), "DB_NAME": db_conn.schema,
-                         "DB_USER": db_conn.login, **mongo_env},
+                         "DB_USER": db_conn.login, **mongo_env, "STAGING_SAMPLE_PERCENT": STAGING_SAMPLE_PERCENT},
             private_environment={"DB_PASSWORD": db_conn.password, "MONGO_PASSWORD": mongo_conn.password},
         )
 

@@ -61,6 +61,9 @@ succeeded; that Asset schedules the `warehouse_load` DAG.
   `project_landing_fsa` / `project_landing_ofsted` (ADR 0006), plus manual runs. Either Asset is enough; each
   run stages every full run not finalized yet, and the steps of a source with nothing new return at once.
   `max_active_runs=1` (an event arriving during a run starts the next one).
+- **Share copied**: `copy-raw` keeps `STAGING_SAMPLE_PERCENT` % of the FSA establishments and Ofsted schools
+  (by source key), read from `.env` by the DAG; 5 when unset, because a full FSA run did not fit in smaller
+  machines (`memorypb.md`). Set 100 in `.env` for real results, then `docker compose up -d`.
 - **Params** `fsa_run` / `ofsted_run`: stage that run only (a sample run too); empty = every pending full run.
   The postcode run is the DAG run's own id (`YYYYMMDDTHHMMSS`), looked up for the latest runs (or the given
   ones).
