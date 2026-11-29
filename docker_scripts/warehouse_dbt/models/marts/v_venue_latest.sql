@@ -3,6 +3,8 @@
 SELECT
     i.source_id AS fhrs_id,
     i.local_authority AS la_code,
+    g.local_authority_name,
+    i.postcode_sector,
     i.postcode,
     i.latitude,
     i.longitude,
@@ -29,6 +31,10 @@ JOIN {{ ref('dim_level') }} l
 
 JOIN {{ ref('dim_date') }} d
     ON f.date_id = d.date_id
+
+LEFT JOIN {{ ref('dim_geography') }} g
+    ON i.local_authority IS NOT DISTINCT FROM g.local_authority_code
+    AND i.postcode_sector IS NOT DISTINCT FROM g.postcode_sector
 
 WHERE i.type = 'Food venue'
     AND m.measure_code = 'FHRS_OVERALL'

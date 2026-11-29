@@ -338,7 +338,7 @@ The generated database file is excluded from Git.
 
 ## Data Warehouse and Analytical Queries
 
-The data warehouse is implemented in DuckDB using dbt. It reads the PostgreSQL staging schema and transforms the data into a Gold-layer star schema.
+The data warehouse is implemented in DuckDB using dbt. It reads the PostgreSQL staging schema and transforms the data into a Gold-layer star schema. **Full description (layers, DAG, marts, reading them from a notebook): [`docs/warehouse/README.md`](docs/warehouse/README.md).**
 
 ### Implementation
 
@@ -347,8 +347,8 @@ The data warehouse is implemented in DuckDB using dbt. It reads the PostgreSQL s
 - SCD Type 2 institution history using dbt snapshots.
 - Normalised inspection scores on a 0–100 scale.
 - Three analytical helper views.
-- Five analytical SQL queries answering the original business questions.
-- 23 automated data quality tests.
+- The five business questions as dbt models, `gold.mart_q1` to `gold.mart_q5` (folder `models/marts`).
+- Data quality tests on every layer (52 dbt nodes in all).
 
 ### Running the warehouse
 
@@ -364,13 +364,14 @@ The default warehouse database is stored at `data/warehouse/warehouse.duckdb`.
 
 ### In Airflow: the `warehouse_load` DAG
 
-`dags/warehouse_load.py` runs the same `dbt build` in one `DockerOperator` task, `dbt_build`, with the
-credentials of the `project-db` connection. It has no clock: `staging_load` ends with a `staging_done` task
-that updates the Airflow Asset `project_staging` when every `finalize_*` step succeeded, and that Asset
-starts `warehouse_load` (Assets view in the UI: `staging_load` → `project_staging` → `warehouse_load`). It
-can also be triggered by hand. Param `include_sample` (unticked by default) also keeps sample runs and
-then writes `data/warehouse/warehouse_test.duckdb` instead, so test data never reaches the real warehouse.
-A failed model or data test fails the task. Build the `warehouse-dbt` image first.
+`dags/warehouse_load.py` runs one `DockerOperator` task per dbt layer, in order: `dbt_intermediate` →
+`dbt_snapshot` → `dbt_gold` → `dbt_marts` (each `dbt build --select <layer>`, with the credentials of the
+`project-db` connection). It has no clock: `staging_load` ends with a `staging_done` task that updates the
+Airflow Asset `project_staging` when every `finalize_*` step succeeded, and that Asset starts
+`warehouse_load` (Assets view in the UI: `staging_load` → `project_staging` → `warehouse_load`). It can also
+be triggered by hand. Param `include_sample` (unticked by default) also keeps sample runs and then writes
+`data/warehouse/warehouse_test.duckdb` instead, so test data never reaches the real warehouse. A failed
+model or data test fails its task. Build the `warehouse-dbt` image first.
 
 ### Testing with sample data
 
@@ -381,17 +382,18 @@ warehouse-dbt build --profiles-dir /app \
 --vars '{"include_sample": true}'
 ```
 
-### Running the analytical queries
+### Reading the analytical results
+
+The five questions are the marts `gold.mart_q1` .. `gold.mart_q5`, built with the rest. Look at one with:
 
 ```bash
 docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm \
--e WAREHOUSE_PATH=/data/warehouse/warehouse_test.duckdb \
---entrypoint /bin/sh warehouse-dbt \
--c 'for file in queries/q*.sql; do
-    echo "========== $file =========="
-    dbt show --profiles-dir /app --limit -1 --inline "$(cat "$file")" || exit 1
-done'
+-e WAREHOUSE_PATH=/data/warehouse/warehouse_test.duckdb warehouse-dbt \
+show --profiles-dir /app --limit -1 --inline "select * from gold.mart_q1 order by rank"
 ```
+
+From a notebook, open the DuckDB file with `read_only=True` and close it when done (see
+[`docs/warehouse/README.md`](docs/warehouse/README.md#reading-the-marts-from-a-notebook)).
 
 ### Validation results
 
@@ -421,7 +423,7 @@ All five analytical queries executed successfully.
 - Public holiday information is not currently populated.
 - Sample results are not representative of England as a whole.
 - Production execution requires complete staging data (`STAGING_SAMPLE_PERCENT=100`). Sample and production warehouse databases should remain separate.
-- Q1-Q5 follow the agreed query definitions (2026-11-30): Q1 scores hygiene as `rating * 20` and adds the Hygiene Violation Rate (share of venues rated 0-2); Q3 counts every failing venue (no postcode format filter); Q4 is the inspection-age question (it replaced the historical-improvement query); Q2 and Q5 no longer restrict to authorities with FSA data.
-- Q4's reference date is the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`), not a fixed date; school ages use the latest inspection of any type, venues awaiting inspection are left out.
-- Q2 and Q5 read every authority, so with sample data (a few FSA authorities) every authority without FSA data shows up in Q2 as a "food desert" and counts 0 venues in Q5. Only a full FSA run gives meaningful results.
-- The validation table above predates these changes (except Q4's row).
+- Q1-Q5 follow the agreed query definitions (2026-11-30): Q1 scores hygiene as `rating * 20`, adds the Hygiene Violation Rate and keeps every authority with a `rank`; Q4 is the inspection-age question (it replaced the historical-improvement query). The school band is the worst **composite** grade.
+- Q4's reference date is the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`), not a fixed date.
+- Q2, Q3 and Q5 keep data-gap conditions (authorities with FSA data, venues with a full postcode, schools with coordinates and a region), so a lack of data is not read as a result. They are listed with the other differences from the report in [`docs/staging/data-dictionary-changes.md`](docs/staging/data-dictionary-changes.md).
+- The validation table above predates these changes (except Q4's row); the current results are in [`docs/warehouse/README.md`](docs/warehouse/README.md#test-status-2026-11-30).

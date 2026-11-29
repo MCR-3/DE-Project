@@ -1,13 +1,16 @@
 {{ config(materialized='view') }}
 
+-- Composite score and band of each school at each graded inspection (report section 7). Both use the
+-- composite measures only (in_composite: the four key judgements of EIF 2019, the six core areas of the
+-- renewed framework); the overall grade, the "where applicable" areas and ungraded outcomes are left out.
+-- band = worst composite grade: Inadequate is the scale's worst grade (4 or 5), Requires improvement the
+-- next one (3 or 4).
 SELECT
     i.source_id AS urn,
     f.inspection_id,
     d.date AS inspection_date,
 
-    AVG(f.normalised_score) FILTER (
-        WHERE m.in_composite = TRUE
-    ) AS score,
+    AVG(f.normalised_score) AS score,
 
     CASE
         WHEN BOOL_OR(f.raw_score = m.max_value)
@@ -31,14 +34,10 @@ JOIN {{ ref('dim_date') }} d
     ON f.date_id = d.date_id
 
 WHERE i.type = 'School'
-    AND m.scale IN ('OFSTED_4_POINT', 'OFSTED_5_POINT')
+    AND m.in_composite = TRUE
     AND f.normalised_score IS NOT NULL
 
 GROUP BY
     i.source_id,
     f.inspection_id,
     d.date
-
-HAVING COUNT(*) FILTER (
-    WHERE m.in_composite = TRUE
-) > 0
