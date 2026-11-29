@@ -40,9 +40,10 @@ if not host_data_dir:
 # This DAG run's id, used as the id of its postcode run (same format as the landing runs).
 RUN_ID = "{{ (dag_run.logical_date or dag_run.run_after).strftime('%Y%m%dT%H%M%S') }}"
 POSTCODES_DIR = "/data/landing/postcodes"
-# An empty param gives `--run-id ""`, which the scripts read as "every pending full run" / "the latest".
-FSA_RUN = "{{ params.fsa_run }}"
-OFSTED_RUN = "{{ params.ofsted_run }}"
+# An empty param (None from the trigger form, or "") gives `--run-id ""`, which the scripts read as
+# "every pending full run" / "the latest".
+FSA_RUN = "{{ params.fsa_run or '' }}"
+OFSTED_RUN = "{{ params.ofsted_run or '' }}"
 
 with DAG(
     dag_id=STAGING_DAG_ID,
@@ -53,9 +54,10 @@ with DAG(
     max_active_runs=1,  # two runs at once would stage the same pending runs
     default_args={"retries": 1, "retry_delay": timedelta(minutes=5)},  # every step is idempotent
     params={
-        "fsa_run": Param("", type="string", title="FSA run",
+        # "null" in the type makes the field optional in the trigger form (an empty field is sent as None)
+        "fsa_run": Param(None, type=["null", "string"], title="FSA run",
                          description="Stage this FSA run only (a sample run too). Empty: every full run not staged yet."),
-        "ofsted_run": Param("", type="string", title="Ofsted run",
+        "ofsted_run": Param(None, type=["null", "string"], title="Ofsted run",
                             description="Stage this Ofsted run only. Empty: every full run not staged yet."),
     },
     tags=["staging"],
