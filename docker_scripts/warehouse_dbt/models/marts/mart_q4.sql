@@ -6,17 +6,17 @@
 -- are compared with the median across all Local Authorities.
 WITH reference_date AS (
     SELECT MAX(last_fetch_date) AS ref_date
-    FROM gold.fact_inspection_measure
+    FROM {{ ref('fact_inspection_measure') }}
 ),
 
 school_last_inspection AS (
     SELECT
         i.source_id AS urn,
         MAX(d.date) AS last_inspection_date
-    FROM gold.fact_inspection_measure f
-    JOIN gold.dim_institution i
+    FROM {{ ref('fact_inspection_measure') }} f
+    JOIN {{ ref('dim_institution') }} i
         ON f.institution_id = i.institution_id
-    JOIN gold.dim_date d
+    JOIN {{ ref('dim_date') }} d
         ON f.date_id = d.date_id
     WHERE i.type = 'School'
     GROUP BY i.source_id
@@ -26,7 +26,7 @@ authorities AS (
     SELECT DISTINCT
         local_authority_code,
         local_authority_name
-    FROM gold.dim_geography
+    FROM {{ ref('dim_geography') }}
 ),
 
 schools AS (
@@ -34,7 +34,7 @@ schools AS (
         c.local_authority AS la_code,
         AVG(date_diff('day', s.last_inspection_date, r.ref_date)) AS school_age
     FROM school_last_inspection s
-    JOIN gold.dim_institution c
+    JOIN {{ ref('dim_institution') }} c
         ON c.source_id = s.urn
         AND c.type = 'School'
         AND c.is_current = TRUE
@@ -46,7 +46,7 @@ venues AS (
     SELECT
         v.la_code,
         AVG(date_diff('day', v.rating_date, r.ref_date)) AS food_age
-    FROM gold.v_venue_latest v
+    FROM {{ ref('v_venue_latest') }} v
     CROSS JOIN reference_date r
     WHERE v.status <> 'AwaitingInspection'
     GROUP BY v.la_code
@@ -54,6 +54,7 @@ venues AS (
 
 la AS (
     SELECT
+        s.la_code AS local_authority_code,
         a.local_authority_name,
         s.school_age,
         v.food_age,
@@ -67,6 +68,7 @@ la AS (
 )
 
 SELECT
+    local_authority_code,
     local_authority_name,
     ROUND(school_age) AS avg_school_inspection_age_days,
     ROUND(food_age) AS avg_food_inspection_age_days,

@@ -1,0 +1,72 @@
+version: 2
+
+# The five analytical questions, read directly by the notebook (gold.mart_q1 .. gold.mart_q5).
+# Definitions and data-gap conditions: docs/warehouse/README.md.
+
+models:
+  - name: mart_q1
+    description: >
+      Q1. Local authorities ranked by combined school and food hygiene score (top 5 = rank <= 5),
+      with the Hygiene Violation Rate (share of rated venues scored 0-2).
+    columns:
+      - name: rank
+        data_tests:
+          - not_null
+      - name: local_authority_code
+        data_tests:
+          - not_null
+          - unique
+      - name: combined_score
+        data_tests:
+          - not_null
+
+  - name: mart_q2
+    description: >
+      Q2. Educational food deserts: authorities with FSA venues, highly-rated schools (score >= 75)
+      and no venue rated 4 or 5.
+    columns:
+      - name: local_authority_code
+        data_tests:
+          - not_null
+          - unique
+      - name: highly_rated_schools
+        data_tests:
+          - not_null
+
+  - name: mart_q3
+    description: >
+      Q3. Share of failing venues (rating 0-2, full postcode) in the same postcode as an Inadequate school.
+      One row.
+    columns:
+      - name: failing_venues
+        data_tests:
+          - not_null
+
+  - name: mart_q4
+    description: >
+      Q4. Average days since the latest school and food inspection per authority, compared with the
+      median across authorities; reference date = latest FSA fetch date in the warehouse.
+    columns:
+      - name: local_authority_code
+        data_tests:
+          - not_null
+          - unique
+      - name: inspection_gap
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Both above median', 'Schools only', 'Food only', 'Both at or below median']
+
+  - name: mart_q5
+    description: >
+      Q5. Awaiting-inspection venues within 1 mile of Requires-improvement schools, per school and region
+      (schools with coordinates, a region and FSA coverage only).
+    columns:
+      - name: region
+        data_tests:
+          - not_null
+          - unique
+      - name: schools
+        data_tests:
+          - not_null

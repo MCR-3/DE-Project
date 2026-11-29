@@ -6,6 +6,14 @@ profile: 'warehouse'
 
 model-paths: ["models"]
 
+# Layers, one folder each, built in this order by the warehouse_load DAG (one task per layer):
+#   models/intermediate  int_*  staging rows of the runs to read (views on the attached project-db)
+#   snapshots/           institution_snapshot (SCD2 history of int_institution)
+#   models/gold          dim_*, fact_inspection_measure (the star schema)
+#   models/marts         v_* helper views and mart_q1..mart_q5, the five analytical questions
+# Everything lands in the `gold` schema of the DuckDB file (e.g. gold.mart_q1).
 models:
   warehouse:
     +materialized: table
+    marts:
+      +materialized: view

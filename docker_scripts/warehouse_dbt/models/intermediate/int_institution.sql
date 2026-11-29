@@ -8,10 +8,33 @@ WITH completed_runs AS (
 
 ),
 
-latest_runs AS (
+-- The run that defines the current state of each source (a row last seen in an older run is Closed).
+-- docs/staging/warehouse-contract.md, "Which runs to read": the latest FULL run, highest run_id. A sample
+-- run covers a few authorities only, so it must never be the latest run: if it were, every row outside
+-- its authorities would be marked Closed. Only with include_sample, and only for a source that has no
+-- full run at all, the sample run staged last stands in (test warehouses; sample run ids such as
+-- gy_test are not dates, hence loaded_at rather than run_id).
+full_latest AS (
 
     SELECT source, MAX(run_id) AS run_id
-    FROM completed_runs
+    FROM {{ source('staging', 'stg_load_log') }}
+    WHERE NOT sample
+    GROUP BY source
+
+),
+
+latest_runs AS (
+
+    SELECT source, run_id
+    FROM full_latest
+
+    UNION ALL
+
+    SELECT source, arg_max(run_id, loaded_at) AS run_id
+    FROM {{ source('staging', 'stg_load_log') }}
+    WHERE sample
+        AND {{ var('include_sample', false) }}
+        AND source NOT IN (SELECT source FROM full_latest)
     GROUP BY source
 
 ),
