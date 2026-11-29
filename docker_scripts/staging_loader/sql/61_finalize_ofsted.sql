@@ -1,6 +1,7 @@
 -- Step 6 (Ofsted): reconcile one Ofsted run, then record it in stg_load_log and delete its raw.* rows
 -- (TODO 6-1 .. 6-5). Run by `stage --step finalize_ofsted`, after steps 2 and 5 (ofsted_inspections).
--- Same classification as 60_finalize_fsa.sql: loaded / quarantined / newer / missing.
+-- Same classification as 60_finalize_fsa.sql: loaded / quarantined / newer / missing (`newer` includes a
+-- same-date version written by a later run: two runs of the same release share their published_date).
 
 DROP TABLE IF EXISTS fin_rows;
 CREATE TEMP TABLE fin_rows AS
@@ -23,7 +24,7 @@ SELECT 'stg_school' AS target, s.source_key,
        CASE WHEN EXISTS (SELECT 1 FROM staging.stg_quarantine q WHERE q.run_id = current_setting('staging.run_id')
                          AND q.stage = 'schools' AND q.source_key = s.source_key) THEN 'quarantined'
             WHEN t.run_id = current_setting('staging.run_id') THEN 'loaded'
-            WHEN t.last_seen_date > s.seen_date THEN 'newer'
+            WHEN t.last_seen_date >= s.seen_date THEN 'newer'
             ELSE 'missing' END AS outcome
 FROM sch s LEFT JOIN staging.stg_school t ON t.urn = s.urn
 UNION ALL
@@ -31,7 +32,7 @@ SELECT 'stg_ofsted_inspection', e.number_raw,
        CASE WHEN EXISTS (SELECT 1 FROM staging.stg_quarantine q WHERE q.run_id = current_setting('staging.run_id')
                          AND q.stage = 'ofsted_inspections' AND q.source_key = e.number_raw) THEN 'quarantined'
             WHEN i.run_id = current_setting('staging.run_id') THEN 'loaded'
-            WHEN i.published_date > e.release_date THEN 'newer'
+            WHEN i.published_date >= e.release_date THEN 'newer'
             ELSE 'missing' END
 FROM ev e
 LEFT JOIN staging.stg_ofsted_inspection i
