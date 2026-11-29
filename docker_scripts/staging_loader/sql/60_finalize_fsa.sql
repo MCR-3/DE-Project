@@ -5,7 +5,8 @@
 -- Every source record is classified for every table it feeds:
 --   loaded       written by this run
 --   quarantined  left out by a row-level check of this run (stg_quarantine)
---   newer        the table already holds a newer run's version (an older run staged again)
+--   newer        the table holds another run's version that is as recent or more recent (an older run
+--                staged again, or a later run of the same release / fetch day, which the `>=` load rule lets win)
 --   excluded     left out on purpose (the business type -1 "All", an API filter value)
 --   missing      none of the above: the run is not finalized
 -- The raw rows are deleted only once every record is explained; MongoDB keeps the landed documents.
@@ -25,14 +26,14 @@ WITH est AS (
 SELECT 'stg_food_establishment' AS target, e.source_key,
        CASE WHEN e.q_est THEN 'quarantined'
             WHEN t.run_id = current_setting('staging.run_id') THEN 'loaded'
-            WHEN t.last_seen_date > e.seen_date THEN 'newer'
+            WHEN t.last_seen_date >= e.seen_date THEN 'newer'
             ELSE 'missing' END AS outcome
 FROM est e LEFT JOIN staging.stg_food_establishment t ON t.fhrs_id = e.fhrs_id
 UNION ALL
 SELECT 'stg_fsa_inspection', e.source_key,
        CASE WHEN e.q_est THEN 'quarantined'
             WHEN i.last_seen_run_id = current_setting('staging.run_id') THEN 'loaded'
-            WHEN i.last_fetch_date > e.seen_date THEN 'newer'
+            WHEN i.last_fetch_date >= e.seen_date THEN 'newer'
             ELSE 'missing' END
 FROM est e
 LEFT JOIN staging.stg_fsa_inspection i ON i.fhrs_id = e.fhrs_id AND i.rating_date IS NOT DISTINCT FROM e.rating_date
@@ -41,7 +42,7 @@ UNION ALL
 SELECT 'stg_inspection_measure', e.source_key,
        CASE WHEN e.q_est OR e.q_measure THEN 'quarantined'
             WHEN m.run_id = current_setting('staging.run_id') THEN 'loaded'
-            WHEN i.last_fetch_date > e.seen_date THEN 'newer'
+            WHEN i.last_fetch_date >= e.seen_date THEN 'newer'
             ELSE 'missing' END
 FROM est e
 LEFT JOIN staging.stg_fsa_inspection i ON i.fhrs_id = e.fhrs_id AND i.rating_date IS NOT DISTINCT FROM e.rating_date
