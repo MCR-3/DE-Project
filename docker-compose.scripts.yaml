@@ -33,6 +33,19 @@ services:
     volumes:
       - ./data:/data
 
+  warehouse-dbt:
+    build: ./docker_scripts/warehouse_dbt
+    image: warehouse-dbt:latest
+    volumes:
+      - ./data:/data
+    environment:
+      - PGHOST=project-db
+      - PGPORT=5432
+      - PGDATABASE=project
+      - PGUSER=project
+      - PGPASSWORD=${POSTGRES_PASSWORD:-devpassword}
+    command: ["build", "--profiles-dir", "/app"]
+
   postcode-scraper:
     build: ./docker_scripts/postcode_scraper
     image: postcode-scraper:latest

@@ -1,0 +1,17 @@
+warehouse:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('WAREHOUSE_PATH', '/data/warehouse/warehouse.duckdb') }}"
+      schema: gold
+      threads: 1
+
+      extensions:
+        - postgres
+
+      attach:
+        - path: "host={{ env_var('PGHOST') }} port={{ env_var('PGPORT') }} dbname={{ env_var('PGDATABASE') }} user={{ env_var('PGUSER') }} password={{ env_var('PGPASSWORD') }}"
+          type: postgres
+          alias: source_db
+          read_only: true

@@ -2,7 +2,7 @@
 
 Data engineering project running on Apache Airflow 3.3.1 (CeleryExecutor) with Docker Compose.
 
-The `example_*` DAGs and `docker_scripts/example_script` are **examples** and templates to copy from, see [Writing your own script](#writing-your-own-script). The two **landing DAGs** (`fsa_landing` and `ofsted_landing`) are the first real part of the project: they scrape the UK food hygiene ratings (FSA) and the school inspections (Ofsted) and store them, as received, in MongoDB. See [Landing DAGs](#landing-dags-fsa-and-ofsted-scraping-into-mongodb). **Staging** (MongoDB → typed, checked PostgreSQL tables in `project-db`) is implemented and orchestrated by the `staging_load` DAG, see [Staging](#staging). The warehouse schema is implemented in DuckDB. Warehouse data loading and reporting are not implemented yet.
+The `example_*` DAGs and `docker_scripts/example_script` are **examples** and templates to copy from, see [Writing your own script](#writing-your-own-script). The two **landing DAGs** (`fsa_landing` and `ofsted_landing`) are the first real part of the project: they scrape the UK food hygiene ratings (FSA) and the school inspections (Ofsted) and store them, as received, in MongoDB. See [Landing DAGs](#landing-dags-fsa-and-ofsted-scraping-into-mongodb). **Staging** (MongoDB → typed, checked PostgreSQL tables in `project-db`) is implemented and orchestrated by the `staging_load` DAG, see [Staging](#staging). The DuckDB warehouse is implemented using dbt, including data transformations, data quality tests and five analytical queries.
 
 ## Contents
 
@@ -18,6 +18,7 @@ The `example_*` DAGs and `docker_scripts/example_script` are **examples** and te
 - [Writing your own script](#writing-your-own-script)
 - [Staging](#staging)
 - [Warehouse setup](#warehouse-setup)
+- [Data Warehouse and Analytical Queries](#data-warehouse-and-analytical-queries)
 
 ## Services
 
@@ -334,3 +335,81 @@ The script creates empty tables and can be run multiple times
 without deleting existing data.
 
 The generated database file is excluded from Git.
+
+## Data Warehouse and Analytical Queries
+
+The data warehouse is implemented in DuckDB using dbt. It reads the PostgreSQL staging schema and transforms the data into a Gold-layer star schema.
+
+### Implementation
+
+- Five dimension tables: Date, Geography, Institution, Measure and Level.
+- One fact table: Inspection Measure.
+- SCD Type 2 institution history using dbt snapshots.
+- Normalised inspection scores on a 0–100 scale.
+- Three analytical helper views.
+- Five analytical SQL queries answering the original business questions.
+- 23 automated data quality tests.
+
+### Running the warehouse
+
+Once the PostgreSQL staging tables have been populated:
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml build warehouse-dbt
+
+docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm warehouse-dbt
+```
+
+The default warehouse database is stored at `data/warehouse/warehouse.duckdb`.
+
+### Testing with sample data
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm \
+-e WAREHOUSE_PATH=/data/warehouse/warehouse_test.duckdb \
+warehouse-dbt build --profiles-dir /app \
+--vars '{"include_sample": true}'
+```
+
+### Running the analytical queries
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm \
+-e WAREHOUSE_PATH=/data/warehouse/warehouse_test.duckdb \
+--entrypoint /bin/sh warehouse-dbt \
+-c 'for file in queries/q*.sql; do
+    echo "========== $file =========="
+    dbt show --profiles-dir /app --limit -1 --inline "$(cat "$file")" || exit 1
+done'
+```
+
+### Validation results
+
+The warehouse was tested using real Ofsted and FSA sample data.
+
+The final dbt build completed successfully: 35 passed, 0 warnings, 0 errors, including all 23 data quality tests.
+
+All five analytical queries executed successfully.
+
+| Query | Sample result |
+|---|---|
+| Q1 – Combined score | Bath and North East Somerset and Leeds: 78.7 |
+| Q2 – Educational food deserts | No matching authorities |
+| Q3 – Failing venues near inadequate schools | 0% |
+| Q4 – Historical improvement | No comparable historical observations |
+| Q5 – Geographic density | Yorkshire and the Humber: 0.33 awaiting venues per school |
+
+### Design decisions and limitations
+
+- School composite scores use the core measures defined by the staging contract. Ungraded inspections are excluded from composite scoring.
+- School categories are determined by the worst graded measure.
+- Current FSA ratings are selected using the latest observed run rather than inspection date alone.
+- Local authority names were added to the geography dimension.
+- Gold tables are rebuilt from accumulated staging data, while institution history is maintained through incremental dbt snapshots.
+- Historical institution attributes before the first snapshot cannot be reconstructed reliably.
+- Multi-run SCD Type 2 behaviour has not yet been validated using actual institution changes.
+- Public holiday information is not currently populated.
+- Sample results are not representative of England as a whole.
+- Production execution requires complete staging data (`STAGING_SAMPLE_PERCENT=100`). Sample and production warehouse databases should remain separate.
+- Q4 requires additional historical FSA observations to produce meaningful results.
+- Q2 and Q5 restrict analysis to authorities with observed FSA data, but this does not guarantee complete coverage.

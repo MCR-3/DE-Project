@@ -1,0 +1,89 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: Calendar dimension for inspection dates.
+    columns:
+      - name: date_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_measure
+    description: Inspection measures and their scoring scales.
+    columns:
+      - name: measure_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_level
+    description: Rating levels and assessment categories.
+    columns:
+      - name: level_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_geography
+    description: Postcode sectors and local authorities.
+    columns:
+      - name: geo_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_institution
+    description: Schools and food establishments with SCD Type 2 history.
+    columns:
+      - name: institution_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: fact_inspection_measure
+    description: One row per inspection event and assessed measure.
+    columns:
+      - name: inspection_id
+        data_tests:
+          - not_null
+
+      - name: institution_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_institution')
+                field: institution_id
+
+      - name: measure_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_measure')
+                field: measure_id
+
+      - name: level_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_level')
+                field: level_id
+
+      - name: date_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_id
+
+      - name: geo_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_geography')
+                field: geo_id
