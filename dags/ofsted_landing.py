@@ -4,7 +4,7 @@
      gov.uk publication page and saves it, as published, in data/landing/ofsted/<run>/ with a manifest.json.
   2. load_into_mongo: docker_scripts/mongo_loader appends one document per school to the
      raw_ofsted_schools collection of project-mongo, wrapped with the source, the run id and the
-     load timestamp.
+     load timestamp. When it succeeds it updates the Airflow Asset that starts staging_load.
 
 Landing only: all rows are kept, nothing is cleaned or typed here. Runs monthly on the 14th (Ofsted
 publishes the release of the previous month-end around the 10th-13th). Both tasks run in their own
@@ -13,11 +13,11 @@ container with DockerOperator. The DAG's name lives in dags/dag_names.py.
 
 import os
 from datetime import datetime, timedelta
-from airflow.sdk import DAG, Connection
+from airflow.sdk import DAG, Asset, Connection
 from airflow.providers.docker.operators.docker import DockerOperator
 from docker.types import Mount
 
-from dag_names import OFSTED_DAG_DISPLAY_NAME, OFSTED_DAG_ID
+from dag_names import OFSTED_DAG_DISPLAY_NAME, OFSTED_DAG_ID, OFSTED_LANDING_ASSET_NAME
 
 # The containers are started by the host's Docker daemon (through docker.sock), so the bind-mount
 # source must be a path on the host, not one inside the Airflow containers. Set it in .env.
@@ -77,6 +77,7 @@ with DAG(
         user=os.environ.get("AIRFLOW_UID", "50000"),
         mounts=[Mount(source=host_data_dir, target="/data", type="bind", read_only=True)],
         command=["--run-dir", f"{LANDING_DIR}/{RUN_ID}"],
+        outlets=[Asset(OFSTED_LANDING_ASSET_NAME)],  # starts staging_load (dags/dag_names.py)
         environment={
             "MONGO_HOST": mongo_conn.host,
             "MONGO_PORT": str(mongo_conn.port),

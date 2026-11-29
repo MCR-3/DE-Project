@@ -1,6 +1,6 @@
 # DE-Project
 
-Apache Airflow 3.3.1 (CeleryExecutor) stack run with Docker Compose. The `example_*` DAGs and `example_script` are **examples and templates**. The two landing DAGs (`fsa_landing`, `ofsted_landing`) are the first real part of the project: they scrape the UK food hygiene (FSA) and school inspection (Ofsted) data and store it raw in MongoDB. **Staging** (MongoDB -> typed, checked tables in `project-db`, schemas `raw` and `staging`) is implemented by `docker_scripts/staging_loader` and `docker_scripts/postcode_scraper`, orchestrated by the `staging_load` DAG. The **warehouse** (staging -> DuckDB gold star schema, data tests, five analytical queries) is the dbt project `docker_scripts/warehouse_dbt`, run by the `warehouse_load` DAG, which an Airflow Asset starts after `staging_load` succeeds (`docker_scripts/warehouse_setup` is the older empty-schema script). See `README.md` for the full setup guide and `docs/staging/` for staging.
+Apache Airflow 3.3.1 (CeleryExecutor) stack run with Docker Compose. The `example_*` DAGs and `example_script` are **examples and templates**. The two landing DAGs (`fsa_landing`, `ofsted_landing`) are the first real part of the project: they scrape the UK food hygiene (FSA) and school inspection (Ofsted) data and store it raw in MongoDB. **Staging** (MongoDB -> typed, checked tables in `project-db`, schemas `raw` and `staging`) is implemented by `docker_scripts/staging_loader` and `docker_scripts/postcode_scraper`, orchestrated by the `staging_load` DAG, which Airflow Assets start when a landing DAG has loaded a full run. The **warehouse** (staging -> DuckDB gold star schema, data tests, five analytical queries) is the dbt project `docker_scripts/warehouse_dbt`, run by the `warehouse_load` DAG, which an Airflow Asset starts after `staging_load` succeeds (`docker_scripts/warehouse_setup` is the older empty-schema script). See `README.md` for the full setup guide and `docs/staging/` for staging.
 
 ## Git rules (mandatory)
 
@@ -18,11 +18,11 @@ These override any default attribution behaviour of the agent or its tooling.
 ├── dags/                        Airflow DAGs, mounted at /opt/airflow/dags
 │   ├── example_dag.py           DAG `second_dag_stub`: spreadsheet -> CSV -> filter -> split -> SQL inserts
 │   ├── example_docker.py        DAG `example_docker_script`: runs docker_scripts/example_script via DockerOperator
-│   ├── fsa_landing.py           DAG `fsa_landing` (weekly, Mondays 02:00 UTC): `prepare_fsa`, `fetch_fsa` (mapped, one per Fetcher), `finalize_fsa` (all docker_scripts/fsa_scraper, trigger rule `all_done` on finalize) then `load_into_mongo` (docker_scripts/mongo_loader), all via DockerOperator; params `sample`, `la_ids`, `fetchers`, `max_rps`
-│   ├── ofsted_landing.py        DAG `ofsted_landing` (monthly, 14th): `scrape_ofsted` (docker_scripts/ofsted_scraper) then `load_into_mongo`; param `url`
-│   ├── staging_load.py          DAG `staging_load` (Mondays 08:00 + 14th 09:00 UTC, after the landing DAGs): staging_loader steps, postcode_scraper + mongo_loader for the postcode run, all via DockerOperator; params `fsa_run`, `ofsted_run` (empty = every pending full run); last task `staging_done` updates the Asset `project_staging`
+│   ├── fsa_landing.py           DAG `fsa_landing` (weekly, Mondays 02:00 UTC): `prepare_fsa`, `fetch_fsa` (mapped, one per Fetcher), `finalize_fsa` (all docker_scripts/fsa_scraper, trigger rule `all_done` on finalize) then `load_into_mongo` (docker_scripts/mongo_loader), all via DockerOperator, then `fsa_landed` (updates the Asset `project_landing_fsa`, skipped for a sample run); params `sample`, `la_ids`, `fetchers`, `max_rps`
+│   ├── ofsted_landing.py        DAG `ofsted_landing` (monthly, 14th): `scrape_ofsted` (docker_scripts/ofsted_scraper) then `load_into_mongo` (updates the Asset `project_landing_ofsted`); param `url`
+│   ├── staging_load.py          DAG `staging_load` (scheduled on the Assets `project_landing_fsa` | `project_landing_ofsted`, or by hand): staging_loader steps, postcode_scraper + mongo_loader for the postcode run, all via DockerOperator; params `fsa_run`, `ofsted_run` (empty = every pending full run); last task `staging_done` updates the Asset `project_staging`
 │   ├── warehouse_load.py        DAG `warehouse_load` (scheduled on the Asset `project_staging`, or by hand): `dbt_build` runs `dbt build` of docker_scripts/warehouse_dbt via DockerOperator; param `include_sample` (writes warehouse_test.duckdb instead)
-│   └── dag_names.py             The single place where DAG ids / display names and the staging Asset name are defined (the landing, staging and warehouse DAGs import from it)
+│   └── dag_names.py             The single place where DAG ids / display names and the staging Asset name are defined, and the Asset names chaining landing -> staging -> warehouse (ADR 0006); the landing, staging and warehouse DAGs import from it
 ├── docker_scripts/
 │   ├── example_script/          Template for a script that runs OUTSIDE Airflow's container (own image)
 │   │   ├── main.py              argparse + DB_* env vars + logging + exit codes, no real logic
@@ -48,7 +48,7 @@ These override any default attribution behaviour of the agent or its tooling.
 ├── config/, logs/               Mounted into Airflow; generated at runtime and git-ignored
 ├── plugins/                     Mounted into Airflow; empty
 ├── docs/staging/                Staging docs (English, shared): README (build/run/rules), warehouse-contract, data-dictionary-changes, dq-results
-├── docs/adr/                    Decisions (0001-0002 landing, 0003-0005 staging)
+├── docs/adr/                    Decisions (0001-0002 landing, 0003-0005 staging, 0006 DAGs chained by Assets)
 ├── document/                    Git-ignored personal notes of a team member; not project documentation
 └── docs/agents/                 Config for the engineering skills (see Agent skills below)
 ```
@@ -116,7 +116,7 @@ docker compose ps                                             # health check
 docker compose down                                           # stop (-v also deletes the DB volumes, so run airflow-init again)
 ```
 
-Then open http://localhost:8080, un-pause the DAG (DAGs are created paused), and trigger it. `example_docker_script` takes an `n_rows` parameter, `fsa_landing` a `sample` checkbox (unticked by default: a full run of every English authority; ticked: a sample run of the authorities in `la_ids`, comma-separated FSA `LocalAuthorityId` values, default `321,326,397`), `fetchers` (1-8, default 4) and `max_rps` (default 4), `ofsted_landing` an optional `url` (a specific CSV instead of the newest release), `staging_load` optional `fsa_run` / `ofsted_run` (one run to stage, e.g. a sample run; empty stages every full run not finalized yet). Build the `staging-loader` and `postcode-scraper` images before `staging_load`, and `warehouse-dbt` before `warehouse_load` (it starts on its own after a successful `staging_load`; `include_sample` builds a separate `warehouse_test.duckdb`).
+Then open http://localhost:8080, un-pause the DAG (DAGs are created paused), and trigger it. `example_docker_script` takes an `n_rows` parameter, `fsa_landing` a `sample` checkbox (unticked by default: a full run of every English authority; ticked: a sample run of the authorities in `la_ids`, comma-separated FSA `LocalAuthorityId` values, default `321,326,397`), `fetchers` (1-8, default 4) and `max_rps` (default 4), `ofsted_landing` an optional `url` (a specific CSV instead of the newest release), `staging_load` optional `fsa_run` / `ofsted_run` (one run to stage, e.g. a sample run; empty stages every full run not finalized yet). Build the `staging-loader` and `postcode-scraper` images before `staging_load`, and `warehouse-dbt` before `warehouse_load` (it starts on its own after a successful `staging_load`; `include_sample` builds a separate `warehouse_test.duckdb`). The chain landing -> `staging_load` -> `warehouse_load` only runs on its own when all four DAGs are un-paused; a paused DAG keeps the Asset event and runs once it is un-paused.
 
 After changing a script, rebuild its image; the DAG uses the local image tag, so it will not pick up changes otherwise. DAG files under `dags/` are mounted, so edits are picked up without a rebuild.
 

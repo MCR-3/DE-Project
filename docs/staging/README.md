@@ -56,17 +56,18 @@ init ─┬─ copy_raw_fsa ── reference ── establishments ─┬─ fsa
 does nothing but update the Airflow Asset `project_staging` (name in `dags/dag_names.py`) when all three
 succeeded; that Asset schedules the `warehouse_load` DAG.
 
-- **Schedule**: Mondays 08:00 UTC (after `fsa_landing`, Mondays 02:00) and the 14th 09:00 UTC (after
-  `ofsted_landing`, 14th 06:00), plus manual runs. The landing DAGs do not trigger it (they stay independent,
-  ADR 0001); each run stages every full run not finalized yet, and the steps of a source with nothing new
-  return at once. `max_active_runs=1`.
+- **Schedule**: no clock. It starts when `fsa_landing` loads a full run into MongoDB (task `fsa_landed`,
+  skipped for a sample run) or `ofsted_landing` does (`load_into_mongo`), through the Airflow Assets
+  `project_landing_fsa` / `project_landing_ofsted` (ADR 0006), plus manual runs. Either Asset is enough; each
+  run stages every full run not finalized yet, and the steps of a source with nothing new return at once.
+  `max_active_runs=1` (an event arriving during a run starts the next one).
 - **Params** `fsa_run` / `ofsted_run`: stage that run only (a sample run too); empty = every pending full run.
   The postcode run is the DAG run's own id (`YYYYMMDDTHHMMSS`), looked up for the latest runs (or the given
   ones).
 - A failed run-level check fails its task; the following tasks of that source do not run, and the run stays
   pending (not in `stg_load_log`) until it is fixed and staged again. Retries: 1 (every step is idempotent).
-- Caveat: a landing run still loading (or failed half-way) when the schedule fires is taken as complete, see
-  open question 2 below. Keep the landing DAGs finished before 08:00 / 09:00.
+- Caveat: the Asset is only updated by a successful load, but staging still lists runs from MongoDB, so a run
+  whose load failed half-way is staged by the next run started by the other source; see open question 2.
 
 ### Test status (2026-11-26)
 
@@ -149,9 +150,9 @@ listed as pending.
 
 ## Open questions for landing
 
-1. **Asset outlets.** The planned `staging_load` DAG would be scheduled on Airflow 3 Assets emitted by the
-   `load_into_mongo` tasks of `fsa_landing` and `ofsted_landing` (`outlets=[Asset(...)]`). Agree who changes
-   the landing DAGs.
+1. **Asset outlets.** Done (2026-11-30, ADR 0006): `fsa_landing` (new task `fsa_landed`) and
+   `ofsted_landing` (`load_into_mongo`) now update Assets that schedule `staging_load`. Tell the landing
+   owners their DAGs were changed.
 2. **Partly loaded runs.** If `mongo_loader` fails half-way, MongoDB holds part of a run and staging cannot
    tell it from a complete one (it lists runs from MongoDB). Asset scheduling avoids it in Airflow; a
    completion marker written by the loader (for example a `landing_runs` collection) would make it explicit.
