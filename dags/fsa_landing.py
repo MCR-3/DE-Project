@@ -9,6 +9,8 @@
      the manifest.json.
   4. load_into_mongo: docker_scripts/mongo_loader appends the files to the raw_fsa_* collections of
      project-mongo, wrapped with the source, the run id and the load timestamp.
+  5. fsa_landed: updates the Airflow Asset that starts staging_load, for a full run only (skipped for
+     a sample run, which staging leaves out anyway).
 
 Landing only: nothing is cleaned, typed or filtered here (see docs/adr/0001). Runs weekly, on
 Mondays at 02:00 UTC (the FSA asks for bulk retrievals between 01:00 and 06:00); a full run is
@@ -21,11 +23,12 @@ lives in dags/dag_names.py.
 
 import os
 from datetime import datetime, timedelta
-from airflow.sdk import DAG, Connection, Param, task
+from airflow.exceptions import AirflowSkipException
+from airflow.sdk import DAG, Asset, Connection, Param, task
 from airflow.providers.docker.operators.docker import DockerOperator
 from docker.types import Mount
 
-from dag_names import FSA_DAG_DISPLAY_NAME, FSA_DAG_ID
+from dag_names import FSA_DAG_DISPLAY_NAME, FSA_DAG_ID, FSA_LANDING_ASSET_NAME
 
 # The containers are started by the host's Docker daemon (through docker.sock), so the bind-mount
 # source must be a path on the host, not one inside the Airflow containers. Set it in .env.
@@ -167,4 +170,10 @@ with DAG(
         },
     )
 
-    prepare_fsa >> fetch_fsa >> finalize_fsa >> load_into_mongo
+    @task(outlets=[Asset(FSA_LANDING_ASSET_NAME)])
+    def fsa_landed(params=None):
+        """Nothing to do: succeeding updates the Asset, which starts staging_load. A skipped task updates nothing."""
+        if params["sample"]:
+            raise AirflowSkipException("sample run: staging_load is not started")
+
+    prepare_fsa >> fetch_fsa >> finalize_fsa >> load_into_mongo >> fsa_landed()

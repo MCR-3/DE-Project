@@ -166,7 +166,7 @@ The landing phase fetches the two source datasets and stores them **as received*
 | `fsa_landing` ("FSA landing") | weekly, Mondays at 02:00 UTC (the FSA asks for bulk retrievals between 01:00 and 06:00) | `prepare_fsa`, then `fetch_fsa` × `fetchers`, then `finalize_fsa`: `docker_scripts/fsa_scraper` | `load_into_mongo`: `docker_scripts/mongo_loader` |
 | `ofsted_landing` ("Ofsted landing") | monthly, on the 14th at 06:00 UTC (Ofsted publishes around the 10th-13th) | `scrape_ofsted`: `docker_scripts/ofsted_scraper` | `load_into_mongo`: `docker_scripts/mongo_loader` |
 
-Like every DAG they are created paused and have `catchup=False`; the tasks retry twice, 5 minutes apart. The DAGs' ids and display names are defined in one file, `dags/dag_names.py`. They do not use `project-db`.
+Like every DAG they are created paused and have `catchup=False`; the tasks retry twice, 5 minutes apart. When a run is loaded into MongoDB, each DAG updates an Airflow Asset (`project_landing_fsa` from the `fsa_landed` task, skipped for a sample run; `project_landing_ofsted` from `load_into_mongo`), which starts `staging_load`: the whole pipeline is `fsa_landing` / `ofsted_landing` → `staging_load` → `warehouse_load`, see [ADR 0006](docs/adr/0006-dags-chained-by-airflow-assets.md). Un-pause all four DAGs for the chain to run on its own. The DAGs' ids and display names are defined in one file, `dags/dag_names.py`. They do not use `project-db`.
 
 **What the scrapers save.** Each run has its own folder, `data/landing/<source>/<run>/` (`<run>` is the run's logical date, e.g. `20261120T020000`, the same for every task and for retries). The scraper writes `manifest.json` last: a folder without it is an unfinished run, which the loader refuses.
 
@@ -294,8 +294,8 @@ values, schools matched to FSA authorities through their postcode (postcodes.io)
 measure, and data-quality checks whose results and quarantined rows are kept in tables. It runs as two script
 images, `staging-loader` (`docker_scripts/staging_loader`, all cleaning in SQL) and `postcode-scraper`
 (`docker_scripts/postcode_scraper`, the postcodes.io lookups, landed like any source), orchestrated by the DAG
-`staging_load` (Mondays 08:00 and the 14th 09:00 UTC, after the landing DAGs; params `fsa_run` / `ofsted_run`
-to stage one given run, e.g. a sample run).
+`staging_load` (started by the Assets of the landing DAGs when a full run is loaded, or by hand; params
+`fsa_run` / `ofsted_run` to stage one given run, e.g. a sample run).
 
 Everything about it is in [`docs/staging/`](docs/staging/README.md):
 
@@ -361,6 +361,16 @@ docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm wa
 ```
 
 The default warehouse database is stored at `data/warehouse/warehouse.duckdb`.
+
+### In Airflow: the `warehouse_load` DAG
+
+`dags/warehouse_load.py` runs the same `dbt build` in one `DockerOperator` task, `dbt_build`, with the
+credentials of the `project-db` connection. It has no clock: `staging_load` ends with a `staging_done` task
+that updates the Airflow Asset `project_staging` when every `finalize_*` step succeeded, and that Asset
+starts `warehouse_load` (Assets view in the UI: `staging_load` → `project_staging` → `warehouse_load`). It
+can also be triggered by hand. Param `include_sample` (unticked by default) also keeps sample runs and
+then writes `data/warehouse/warehouse_test.duckdb` instead, so test data never reaches the real warehouse.
+A failed model or data test fails the task. Build the `warehouse-dbt` image first.
 
 ### Testing with sample data
 
