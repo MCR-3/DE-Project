@@ -3,6 +3,7 @@
 SELECT
     s.urn,
     i.local_authority AS la_code,
+    g.local_authority_name,
     g.region,
     i.postcode,
     g.postcode_sector,
