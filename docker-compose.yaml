@@ -120,21 +120,22 @@ services:
       - POSTGRES_PASSWORD=devpassword
       - POSTGRES_DB=project
     ports:
-      - "5433:5432"   # 5432 is already taken by Airflow's own postgres
+      - "127.0.0.1:5433:5432"   # 127.0.0.1: only reachable from this machine (5432 is often taken by a local postgres)
     volumes:
       - project_pg_data:/var/lib/postgresql
+    restart: always
 
   project-mongo:
     image: mongo:8
     # Cap the WiredTiger cache (default: 50% of (RAM - 1 GB), about 3.3 GB on a 7.6 GB Docker VM). It fills
     # while staging reads a full FSA run and is not given back, which pushed whole-pipeline runs past the
-    # memory of the team's machines (see memorypb.md). Results are unchanged; reads may be a little slower.
+    # memory of the team's machines (see docs/staging/memory.md). Results are unchanged; reads may be a little slower.
     command: ["--wiredTigerCacheSizeGB", "1"]
     environment:
       - MONGO_INITDB_ROOT_USERNAME=project
       - MONGO_INITDB_ROOT_PASSWORD=devpassword
     ports:
-      - "27018:27017"   # 27017 is often taken by a local mongod; containers use project-mongo:27017
+      - "127.0.0.1:27018:27017"   # 127.0.0.1: only reachable from this machine; 27017 is often taken by a local mongod; containers use project-mongo:27017
     volumes:
       - project_mongo_data:/data/db
     healthcheck:
@@ -143,6 +144,7 @@ services:
       timeout: 10s
       retries: 5
       start_period: 20s
+    restart: always
 
   project-redis:
     # The Authority queue of the FSA landing runs (see docs/adr/0002), unrelated to Airflow's own
@@ -151,7 +153,7 @@ services:
     # appendonly: the queue survives a restart of the container or of the host.
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "devpassword"]
     ports:
-      - "6380:6379"   # 6379 is often taken by a local redis; containers use project-redis:6379
+      - "127.0.0.1:6380:6379"   # 127.0.0.1: only reachable from this machine; 6379 is often taken by a local redis; containers use project-redis:6379
     volumes:
       - project_redis_data:/data
     healthcheck:
@@ -160,6 +162,7 @@ services:
       timeout: 10s
       retries: 5
       start_period: 5s
+    restart: always
 
   redis:
     # Redis is limited to 7.2-bookworm due to licencing change
@@ -179,7 +182,7 @@ services:
     <<: *airflow-common
     command: api-server
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"   # 127.0.0.1: only reachable from this machine
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
       interval: 30s
@@ -351,43 +354,6 @@ services:
       _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
       _PIP_ADDITIONAL_REQUIREMENTS: ''
     user: "0:0"
-
-  airflow-cli:
-    <<: *airflow-common
-    profiles:
-      - debug
-    environment:
-      <<: *airflow-common-env
-      CONNECTION_CHECK_MAX_COUNT: "0"
-    # Workaround for entrypoint issue. See: https://github.com/apache/airflow/issues/16252
-    command:
-      - bash
-      - -c
-      - airflow
-    depends_on:
-      <<: *airflow-common-depends-on
-
-  # You can enable flower by adding "--profile flower" option e.g. docker-compose --profile flower up
-  # or by explicitly targeted on the command line e.g. docker-compose up flower.
-  # See: https://docs.docker.com/compose/profiles/
-  flower:
-    <<: *airflow-common
-    command: celery flower
-    profiles:
-      - flower
-    ports:
-      - "5555:5555"
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "http://localhost:5555/"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
-    restart: always
-    depends_on:
-      <<: *airflow-common-depends-on
-      airflow-init:
-        condition: service_completed_successfully
 
 volumes:
   postgres-db-volume:

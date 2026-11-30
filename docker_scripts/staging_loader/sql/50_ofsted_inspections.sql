@@ -1,5 +1,5 @@
--- Step 5 (Ofsted): stg_ofsted_inspection and its rows of stg_inspection_measure from one Ofsted run
--- (TODO 5-1 .. 5-8, 5-11, 5-12). Run by `stage --step ofsted_inspections`, after step 2 for the same run.
+-- Step 5 (Ofsted): stg_ofsted_inspection and its rows of stg_inspection_measure from one Ofsted run.
+-- Run by `stage --step ofsted_inspections`, after step 2 for the same run.
 -- Same two-transaction rule as the other steps (split at `-- @@ load`).
 --
 -- A school row gives up to three events: latest full inspection (RENEWED_2025, report card labels),
@@ -204,7 +204,8 @@ ON CONFLICT (inspection_number) DO UPDATE SET
     school_name_at_inspection = EXCLUDED.school_name_at_inspection,
     school_type_at_inspection = EXCLUDED.school_type_at_inspection, published_date = EXCLUDED.published_date,
     run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at
-WHERE EXCLUDED.published_date >= t.published_date OR t.published_date IS NULL;
+WHERE t.published_date IS NULL OR EXCLUDED.published_date > t.published_date
+   OR (EXCLUDED.published_date = t.published_date AND NOT staging.is_newer_full_run('ofsted', t.run_id));
 
 -- 5-11 measures of the events this run wrote: upsert, then drop the ones no longer published
 INSERT INTO staging.stg_inspection_measure AS t

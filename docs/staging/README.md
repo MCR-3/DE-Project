@@ -11,7 +11,8 @@ Staging turns the landed MongoDB documents (see the landing DAGs) into typed, ch
 | [`warehouse-contract.md`](warehouse-contract.md) | what the warehouse can rely on when it reads `staging.*` |
 | [`data-dictionary-changes.md`](data-dictionary-changes.md) | corrections to section 6 of the Deliverable 1 report |
 | [`dq-results.md`](dq-results.md) | data-quality results (report evidence) |
-| [`../adr/0003`](../adr/0003-schools-matched-to-fsa-districts-by-postcode.md), [`0004`](../adr/0004-staging-quarantines-rows-and-fails-whole-runs.md), [`0005`](../adr/0005-staging-keeps-history-and-tracks-last-seen.md) | the main decisions and why |
+| [`memory.md`](memory.md) | how staging chooses the share of the data it copies, and the memory it needs |
+| [`../adr/0003`](../adr/0003-schools-matched-to-fsa-districts-by-postcode.md), [`0004`](../adr/0004-staging-quarantines-rows-and-fails-whole-runs.md), [`0005`](../adr/0005-staging-keeps-history-and-tracks-last-seen.md), [`0007`](../adr/0007-only-runs-marked-as-loaded-are-read.md) | the main decisions and why |
 
 ## Layout
 
@@ -59,18 +60,36 @@ succeeded; that Asset schedules the `warehouse_load` DAG.
 - **Schedule**: no clock. It starts when `fsa_landing` loads a full run into MongoDB (task `fsa_landed`,
   skipped for a sample run) or `ofsted_landing` does (`load_into_mongo`), through the Airflow Assets
   `project_landing_fsa` / `project_landing_ofsted` (ADR 0006), plus manual runs. Either Asset is enough; each
-  run stages every full run not finalized yet, and the steps of a source with nothing new return at once.
+  run stages every full run not finalized yet (at 100 %, also those finalized as partial), and the steps of
+  a source with nothing new return at once.
   `max_active_runs=1` (an event arriving during a run starts the next one).
 - **Share copied**: `copy-raw` keeps `STAGING_SAMPLE_PERCENT` % of the FSA establishments and Ofsted schools
-  (by source key), read from `.env` by the DAG; 5 when unset, because a full FSA run did not fit in smaller
-  machines (`memorypb.md`). Set 100 in `.env` for real results, then `docker compose up -d`.
+  (by source key), read from `.env` by the DAG. Empty (the default): 100 if Docker has at least 3.5 GiB of
+  memory in total, else 5. `100` with less memory stops the DAG at `init`; a lower value is used as it is
+  ([`memory.md`](memory.md)). See ["Complete and partial runs"](#complete-and-partial-runs) below.
+- **Loaded runs only**: only runs with a marker in the MongoDB collection `loaded_runs` are read. `mongo_loader`
+  writes it once the whole run is in, so a run still loading, or whose load failed, is ignored
+  ([ADR 0007](../adr/0007-only-runs-marked-as-loaded-are-read.md)). See
+  ["Runs loaded before the markers"](#runs-loaded-before-the-markers).
 - **Params** `fsa_run` / `ofsted_run`: stage that run only (a sample run too); empty = every pending full run.
-  The postcode run is the DAG run's own id (`YYYYMMDDTHHMMSS`), looked up for the latest runs (or the given
-  ones).
+  The postcode run is the DAG run's own id (`YYYYMMDDTHHMMSS`). It looks up the postcodes of every loaded full
+  Ofsted run and of the latest loaded full FSA run (or of the given runs), except those already in its cache.
+  The postcode steps (`--with-pending`) also take the earlier postcode runs that are loaded but not finalized,
+  sample ones included: their answers are in the cache, so no later run would fetch them again. `geo` matches
+  with all of them together.
 - A failed run-level check fails its task; the following tasks of that source do not run, and the run stays
   pending (not in `stg_load_log`) until it is fixed and staged again. Retries: 1 (every step is idempotent).
-- Caveat: the Asset is only updated by a successful load, but staging still lists runs from MongoDB, so a run
-  whose load failed half-way is staged by the next run started by the other source; see open question 2.
+- **Ofsted release without a date** (none found in the name of the CSV file): `schools` fails the run
+  (`published_date_missing`) and loads nothing, because the release cannot be ordered with the others. The run
+  stays pending and **blocks the next Ofsted runs**. To ignore it, delete its marker (its documents stay in
+  MongoDB) and its temporary copy in `raw`, then clear the failed task:
+
+  ```bash
+  docker compose exec project-mongo mongosh -u project -p devpassword --authenticationDatabase admin project \
+    --eval 'db.loaded_runs.deleteOne({_id: "ofsted:<run>"})'
+  docker compose exec project-db psql -U project -d project \
+    -c "DELETE FROM raw.ofsted_schools WHERE run_id = '<run>'"
+  ```
 
 ### Test status (2026-11-26)
 
@@ -80,15 +99,7 @@ succeeded; that Asset schedules the `warehouse_load` DAG.
   runs a second time left every `raw` / `staging` table count unchanged (only `stg_dq_result` is rewritten
   per step, same count) and made 0 postcodes.io calls. The counts were also unchanged after
   `docker compose down` / `up` (volumes kept).
-- **Not verified yet: the `staging_load` DAG inside Airflow.** It parses (DagBag, 0 errors, task order
-  checked) but has never been triggered. The full Airflow stack plus `project-db` / `project-mongo` needs
-  more than the 4 GB of WSL memory it was developed on; test it on a machine with at least 6 GB for Docker:
-  create the three connections, trigger `staging_load` with `fsa_run` = a landed sample run, check that every
-  task succeeds and `SELECT * FROM staging.v_dq_report` shows the run, then trigger it again and check the
-  counts do not change.
-- **Not verified yet: a full FSA run** (about 500 MB of raw JSON in `raw.fsa_establishments`), for the
-  same memory reason. Run it on the same machine (trigger `fsa_landing` unticked, then `staging_load` with
-  empty params), and afterwards regenerate `dq-results.md`, which still shows test data.
+- The DAG inside Airflow and a full FSA run have been tested since: see the status of 2026-11-30 below.
 
 ## Running it by hand
 
@@ -104,6 +115,7 @@ E="--network de-project_default -e DB_HOST=project-db -e DB_PORT=5432 -e DB_NAME
    -e MONGO_USER=project -e MONGO_PASSWORD=devpassword"
 L="docker run --rm $E staging-loader:latest"
 
+# every run must be loaded by mongo_loader first (marker in loaded_runs)
 $L init                                              # schemas, tables, functions, views, seeds (idempotent)
 
 # FSA run R and Ofsted run O (landed in MongoDB by the landing DAGs)
@@ -128,10 +140,111 @@ $L stage --step finalize_ofsted --run-id O
 $L stage --step finalize_postcodes --run-id P
 ```
 
-Without `--run-id`, `copy-raw` and `stage` take every full run (`sample: false`) of the source that is not in
-`staging.stg_load_log` yet, oldest first. Sample runs are only staged when named with `--run-id`. Always pass
-`--run-id` to the postcode steps: a postcode run whose lookups were all cached has no document and is never
-listed as pending.
+Without `--run-id`, `copy-raw` and `stage` take every loaded full run (`sample: false`) of the source that is
+not in `staging.stg_load_log` yet, plus the partial runs being restaged (see below), oldest first. FSA and
+Ofsted sample runs are only staged when named with `--run-id`; postcode sample runs are taken like the others.
+Always pass `--run-id` to the postcode steps, so that `geo` runs even when nothing is pending. Add
+`--with-pending`, as the DAG does, to take the other pending postcode runs too.
+
+## Runs loaded before the markers
+
+Runs loaded before 2026-11-30 have no marker, so staging ignores them. Run `mongo_loader` once on the folder of
+each run to keep. It skips the documents that are already there and writes the marker:
+
+```bash
+docker run --rm --network de-project_default -v "$PWD/data:/data:ro" -e MONGO_HOST=project-mongo \
+  -e MONGO_PORT=27017 -e MONGO_DB=project -e MONGO_USER=project -e MONGO_PASSWORD=devpassword \
+  mongo-loader:latest --run-dir /data/landing/<source>/<run>
+# the runs that staging can read
+docker compose exec project-mongo mongosh -u project -p devpassword --authenticationDatabase admin project \
+  --eval 'db.loaded_runs.find()'
+```
+
+Reload the postcode runs too (`data/landing/postcodes/`). A folder without `manifest.json` cannot be loaded:
+land the run again. Rebuild the `mongo-loader`, `postcode-scraper`, `staging-loader` and `warehouse-dbt` images
+together, and run `init` (the first task of `staging_load`) before `warehouse_load`: the warehouse needs its new
+columns.
+
+## Complete and partial runs
+
+`sample` says what was **landed** (a sample run has a few authorities only). `complete` says what staging
+**copied**: below `STAGING_SAMPLE_PERCENT=100`, a full run is copied only in part, it is a *partial* run.
+
+- **How it is decided**: each `stage` counts the run's documents in MongoDB (main collection: establishments,
+  schools or postcodes). `finalize_*` writes that number (`landed_rows`) and the rows in `raw.*`
+  (`copied_rows`) to `staging.stg_load_log`; `complete` is a generated column, true only when they are equal.
+  The percentage itself is never used, so changing it between two steps cannot mislabel a run.
+- **Restaging at 100 %**: when the share is 100 (chosen automatically or set in `.env`), trigger `staging_load`
+  with empty params (by hand: the sequence above, and no `--run-id` except for the postcode steps). `copy-raw`
+  takes every incomplete full run loaded in MongoDB. No manual database edit is needed. All of them are in
+  `raw.*` at once: plan disk space and time for it.
+- **Percentage changed on the way**: `copy-raw` only adds rows, so a lower percentage keeps what was copied.
+  The other steps take a logged run again as long as it has raw rows, whatever the percentage. If rows were
+  added after `establishments` / `schools` ran, `finalize_*` fails (`rows_changed`): run the steps again.
+  Until `finalize_*` succeeds, the run stays logged as partial.
+- **Partial after complete**: once a source has a complete full run, `copy-raw` refuses to leave a full run
+  partial (it copies no establishment or school, exit 1). It would take over some rows of the complete run,
+  which the warehouse could then not read. To test a partial run, use another database. Sample runs are not
+  concerned.
+- **90 % check**: only for a complete copy, compared with the latest earlier complete run that passed the step
+  (it may still be waiting for `finalize_*`). `info_landed_rows` keeps the number of landed rows of each run.
+- **Older run staged again**: on the same day (FSA) or for the same Ofsted release and day, and in the
+  reference tables, the values of a newer finalized full run are kept. An older Ofsted release never replaces
+  the values of a newer one, whenever it was landed (ADR 0005).
+- **Steps on a finalized FSA / Ofsted run**: with no raw rows left, they do nothing and keep its check results.
+- **Runs logged before these columns**: `init` adds up the outcomes in `row_counts` (the rows copied for the
+  last finalize) and counts the run in MongoDB. A run no longer in MongoDB keeps NULL counts: unknown, read as
+  not complete, and it cannot be restaged. If it is the newest run, the warehouse stays blocked until a newer
+  complete run is staged.
+- **Warehouse**: it reads complete full runs only and fails if staging holds partial data
+  (`docs/warehouse/README.md`). On a small machine, the automatic `warehouse_load` fails; trigger it by hand
+  with `include_sample` to build `warehouse_test.duckdb`.
+- **Limit**: complete means that everything **in MongoDB** was copied, not that the source returned
+  everything. The FSA API does not always keep the same order from one page to the next, so a few
+  establishments come twice and as many never come: 49 and 50 repeated records in the two full runs of
+  November 2026, about 0.01 %. An establishment missed this way looks closed until the next run that returns
+  it. This is accepted: the number of rows matches the API's total, and the effect on the results is small.
+
+### Test status (2026-11-30)
+
+Tested without Airflow, in disposable PostgreSQL 18 and MongoDB 8 containers, on **synthetic** runs (2,000
+establishments, 600 schools, one postcode): a 5 % run (94 and 20 rows), then the same runs restaged at 100 %
+with the percentage set back to 5 after the copy (2,000 and 600 rows); reruns; refused partial copies; two runs
+of the same day; a partial run newer than a complete one; rows added between two steps; the 90 % check; and
+runs logged by the previous version of the loader.
+
+Also tested the same way on a reduced copy of **real** data: the whole Ofsted release, saved postcodes.io
+answers, and four authorities of a landed full FSA run. At 5 % (502 of 10,297 establishments, 1,094 of 21,926
+schools), both runs are logged as partial and the real warehouse is blocked. Restaged at 100 %, both are
+complete and `dbt build` passes; reruns leave the establishments unchanged, and partial copies are refused.
+
+**Full run in Airflow**, at 100 % on Docker with 3.83 GiB of memory and 4 GiB of swap: `staging_load`, triggered
+by hand with one FSA run (505,774 establishments) and one Ofsted run (21,926 schools), succeeded, both runs are
+complete, and `warehouse_load` started on its own through its Asset. The first attempt of `fsa_measures` was
+stopped because of a slow query; its automatic retry, with the fixed SQL, took 63 s. Figures in
+[`dq-results.md`](dq-results.md), memory in [`memory.md`](memory.md).
+
+**After that run**, the markers of loaded runs, the order of the Ofsted releases, the pending postcode runs and
+the automatic percentage were added. They were tested in disposable containers on the reduced real data above,
+plus modified copies of the real Ofsted file (93 commands, all with the expected result):
+
+- a load that fails after 1,000 rows is ignored by `copy-raw` and `postcode_scraper`, even when the run is
+  named, then staged in full once it is loaded again; a reload that fails removes the marker;
+- an older release landed after a newer one changes no current school; its extra inspection is added, and its
+  extra school counts as closed; for the same release, the last run wins, even if an older release is staged
+  again afterwards;
+- a release without a date is refused and loads nothing; once its marker is deleted, the next release is staged;
+- with a rebuilt staging database and the postcodes split over two unfinished runs (one of them a sample), both
+  are staged without a call to postcodes.io;
+- the choice of the percentage was tested with simulated memory sizes below and exactly at 3.5 GiB, and with
+  invalid values.
+
+The upgrade (`init`) was then tested on a copy of the project's database and applied to the real one: same row
+counts. Its 8 full runs were loaded again and no document was added.
+
+**Not tested**: the new version of `staging_load` run in Airflow (the DAG loads without error, its commands were
+run by hand); the start of `staging_load` by a landing DAG's Asset; a full run without swap; a full run through
+the new loader with several full FSA runs restaged at once.
 
 ## Rules every step follows
 
@@ -141,10 +254,10 @@ listed as pending.
      `staging.stg_quarantine` (with the source record and the reasons) in the same transaction as the load.
 - **Check severities** (`stg_dq_result.severity`): `run` fails the step and nothing is loaded (exit 1); `row`
   counts the rows quarantined for one reason; `info` is a number kept for the report.
-- **Run-level failures**: empty source; fewer rows than 90 % of the previous full run that passed (full runs
-  only); more than 5 % of the rows quarantined; a step that needs an earlier step of the same run that did
+- **Run-level failures**: empty source; fewer rows than 90 % of the previous complete run that passed
+  (complete full runs only); an Ofsted release without a date; more than 5 % of the rows quarantined; a step that needs an earlier step of the same run that did
   not pass; for step 4, a school district missing from `district_la_map.csv` or more than 5 % of schools
-  without `la_code`; for step 6, a source record that is neither loaded, quarantined, superseded by a newer
+  without `la_code`; for step 6, rows added to `raw.*` since the steps ran (FSA and Ofsted), or a source record that is neither loaded, quarantined, superseded by a newer
   run nor excluded on purpose.
 - **Idempotent**: staging the same run twice gives the same result. A run staged again after a newer one
   never overwrites the newer values.
@@ -156,14 +269,13 @@ listed as pending.
 1. **Asset outlets.** Done (2026-11-30, ADR 0006): `fsa_landing` (new task `fsa_landed`) and
    `ofsted_landing` (`load_into_mongo`) now update Assets that schedule `staging_load`. Tell the landing
    owners their DAGs were changed.
-2. **Partly loaded runs.** If `mongo_loader` fails half-way, MongoDB holds part of a run and staging cannot
-   tell it from a complete one (it lists runs from MongoDB). Asset scheduling avoids it in Airflow; a
-   completion marker written by the loader (for example a `landing_runs` collection) would make it explicit.
+2. **Partly loaded runs.** Done (2026-11-30, ADR 0007): `mongo_loader` marks a run in `loaded_runs` once it is
+   loaded in full, and only marked runs are read.
 3. **Duplicate keys inside one run.** The unique index `(run_id, source_key)` makes `mongo_loader` count a
-   second record with the same key in the same file as "already loaded" and drop it. Staging cannot see such
-   duplicates (its duplicate checks are always 0). No duplicates exist today; counting them separately in
-   the loader log would make it visible.
+   second record with the same key in the same run as "already loaded" and drop it. Staging cannot see such
+   duplicates (its duplicate checks are always 0). The full FSA runs have about 50, caused by the API's paging
+   (see "Limit" above); counting them separately in the loader log would make it visible.
 4. **`postcode_scraper` reads MongoDB.** It is the first landing script whose input comes from MongoDB (the
    landed postcodes) rather than an external source. It writes a normal run folder and manifest
    (`source: "postcodes"`, collections `raw_postcodes`, `raw_terminated_postcodes`, `raw_reverse_postcodes`)
-   loaded by the unchanged `mongo_loader`; with everything cached it writes a manifest with `datasets: []`.
+   loaded by `mongo_loader` like the others; with everything cached it writes a manifest with `datasets: []`.

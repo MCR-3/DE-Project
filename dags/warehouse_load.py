@@ -13,9 +13,10 @@ schema (e.g. gold.mart_q1). A failed model or data test fails its task and stops
 See docs/warehouse/README.md.
 
 It is not on a clock: it runs when staging_load finishes (every finalize step succeeded), through the
-Airflow Asset named in dags/dag_names.py, and can be triggered by hand. The models keep full runs only;
-param `include_sample` also keeps sample runs and then writes a separate file, warehouse_test.duckdb,
-so test data never reaches the real warehouse. The DAG's name lives in dags/dag_names.py.
+Airflow Asset named in dags/dag_names.py, and can be triggered by hand. The models keep complete full runs
+only: dbt_intermediate fails if staging holds partial data (STAGING_SAMPLE_PERCENT below 100). Param
+`include_sample` also keeps sample and partial runs and then writes a separate file,
+warehouse_test.duckdb, so test data never reaches the real warehouse. The DAG's name lives in dags/dag_names.py.
 """
 
 import os
@@ -54,8 +55,8 @@ with DAG(
     max_active_runs=1,  # a DuckDB file has a single writer
     default_args={"retries": 1, "retry_delay": timedelta(minutes=5)},  # tables are rebuilt, the snapshot is idempotent
     params={
-        "include_sample": Param(False, type="boolean", title="Include sample runs",
-                                description="Also keep sample runs, in data/warehouse/warehouse_test.duckdb "
+        "include_sample": Param(False, type="boolean", title="Include sample and partial runs",
+                                description="Also keep sample and partial runs, in data/warehouse/warehouse_test.duckdb "
                                             "instead of the real warehouse.duckdb."),
     },
     tags=["warehouse"],

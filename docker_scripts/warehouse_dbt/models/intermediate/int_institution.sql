@@ -4,22 +4,28 @@ WITH completed_runs AS (
 
     SELECT source, run_id
     FROM {{ source('staging', 'stg_load_log') }}
-    WHERE (NOT sample OR {{ var('include_sample', false) }})
+    WHERE ((NOT sample AND complete) OR {{ var('include_sample', false) }})
 
 ),
 
 -- The run that defines the current state of each source (a row last seen in an older run is Closed).
--- docs/staging/warehouse-contract.md, "Which runs to read": the latest FULL run, highest run_id. A sample
--- run covers a few authorities only, so it must never be the latest run: if it were, every row outside
--- its authorities would be marked Closed. Only with include_sample, and only for a source that has no
--- full run at all, the sample run staged last stands in (test warehouses; sample run ids such as
--- gy_test are not dates, hence loaded_at rather than run_id).
+-- docs/staging/warehouse-contract.md, "Which runs to read": the latest COMPLETE full run. For Ofsted, the
+-- one with the latest release (published_date), then the highest run_id: an older release can be landed
+-- later. FSA runs have no published_date here: the highest run_id.
+-- A sample run (a few authorities) or a partial run (copied below 100 % by staging) must never be the
+-- latest run: if it were, every row it does not have would be marked Closed. Only with include_sample,
+-- and only for a source that has no complete full run at all, the sample or partial run staged last
+-- stands in (test warehouses; sample run ids such as gy_test are not dates, hence loaded_at rather than
+-- run_id). tests/only_complete_runs.sql checks that no other run changed the rows since the latest run.
 full_latest AS (
 
-    SELECT source, MAX(run_id) AS run_id
+    SELECT source, run_id
     FROM {{ source('staging', 'stg_load_log') }}
-    WHERE NOT sample
-    GROUP BY source
+    WHERE NOT sample AND complete
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY source
+        ORDER BY published_date DESC NULLS LAST, run_id DESC
+    ) = 1
 
 ),
 
@@ -32,8 +38,7 @@ latest_runs AS (
 
     SELECT source, arg_max(run_id, loaded_at) AS run_id
     FROM {{ source('staging', 'stg_load_log') }}
-    WHERE sample
-        AND {{ var('include_sample', false) }}
+    WHERE {{ var('include_sample', false) }}
         AND source NOT IN (SELECT source FROM full_latest)
     GROUP BY source
 

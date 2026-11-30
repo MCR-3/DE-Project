@@ -45,9 +45,11 @@ POSTCODES_DIR = "/data/landing/postcodes"
 # "every pending full run" / "the latest".
 FSA_RUN = "{{ params.fsa_run or '' }}"
 # Share of the FSA establishments and Ofsted schools that copy-raw keeps (deterministic by source key),
-# from .env; 5 by default because a full FSA run did not fit in the memory of smaller machines (memorypb.md).
-# Set STAGING_SAMPLE_PERCENT=100 in .env on a machine that can stage everything, then `docker compose up -d`.
-STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT") or "5"
+# from .env. Empty: staging_loader uses 100 if Docker has at least 3.5 GiB of memory in total, else 5. With 100
+# and less memory, `init` (the first task) fails (docs/staging/memory.md). After a change in .env, run
+# `docker compose up -d`. At 100, the run also restages the runs copied in part before. Below 100, copy-raw
+# fails once its source has a complete run, and warehouse_load only builds the test warehouse (include_sample).
+STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT", "")
 OFSTED_RUN = "{{ params.ofsted_run or '' }}"
 
 with DAG(
@@ -62,9 +64,9 @@ with DAG(
     params={
         # "null" in the type makes the field optional in the trigger form (an empty field is sent as None)
         "fsa_run": Param(None, type=["null", "string"], title="FSA run",
-                         description="Stage this FSA run only (a sample run too). Empty: every full run not staged yet."),
+                         description="Stage this FSA run only (a sample run too). Empty: every full run not staged (in full) yet."),
         "ofsted_run": Param(None, type=["null", "string"], title="Ofsted run",
-                            description="Stage this Ofsted run only. Empty: every full run not staged yet."),
+                            description="Stage this Ofsted run only. Empty: every full run not staged (in full) yet."),
     },
     tags=["staging"],
 ):
@@ -106,7 +108,7 @@ with DAG(
         mount_tmp_dir=False,
         user=os.environ.get("AIRFLOW_UID", "50000"),  # so the files match Airflow's ownership
         mounts=[Mount(source=host_data_dir, target="/data", type="bind")],
-        # empty --fsa-run / --ofsted-run: the latest full run of each source
+        # empty --fsa-run / --ofsted-run: the latest full FSA run and every full Ofsted run (loaded ones)
         command=["--output-dir", POSTCODES_DIR, "--run-id", RUN_ID, "--fsa-run", FSA_RUN, "--ofsted-run", OFSTED_RUN],
         environment={**mongo_env, "SCRAPER_USER_AGENT": os.environ.get("SCRAPER_USER_AGENT", "")},
         private_environment={"MONGO_PASSWORD": mongo_conn.password},
@@ -126,14 +128,18 @@ with DAG(
         private_environment={"MONGO_PASSWORD": mongo_conn.password},
     )
 
-    # the postcode run always needs its id: a run found entirely in the cache has no document
-    copy_raw_postcodes = staging("copy_raw_postcodes", "copy-raw", "--source", "postcodes", "--run-id", RUN_ID)
-    geo = staging("geo", "stage", "--step", "geo", "--run-id", RUN_ID)
+    # the postcode run always needs its id: a run found entirely in the cache has no document.
+    # --with-pending: also the postcode runs loaded before and not finalized. The scraper finds their answers
+    # in its cache (MongoDB) and does not fetch them again, so no later run would bring them to staging.
+    copy_raw_postcodes = staging("copy_raw_postcodes", "copy-raw", "--source", "postcodes", "--run-id", RUN_ID,
+                                 "--with-pending")
+    geo = staging("geo", "stage", "--step", "geo", "--run-id", RUN_ID, "--with-pending")
     ofsted_inspections = staging("ofsted_inspections", "stage", "--step", "ofsted_inspections", "--run-id", OFSTED_RUN)
     fsa_measures = staging("fsa_measures", "stage", "--step", "fsa_measures", "--run-id", FSA_RUN)
     finalize_fsa = staging("finalize_fsa", "stage", "--step", "finalize_fsa", "--run-id", FSA_RUN)
     finalize_ofsted = staging("finalize_ofsted", "stage", "--step", "finalize_ofsted", "--run-id", OFSTED_RUN)
-    finalize_postcodes = staging("finalize_postcodes", "stage", "--step", "finalize_postcodes", "--run-id", RUN_ID)
+    finalize_postcodes = staging("finalize_postcodes", "stage", "--step", "finalize_postcodes", "--run-id", RUN_ID,
+                                 "--with-pending")
 
     init >> [copy_raw_fsa, copy_raw_ofsted]
     copy_raw_fsa >> reference >> establishments >> fsa_measures >> finalize_fsa

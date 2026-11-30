@@ -1,9 +1,11 @@
 """Land postcodes.io lookups for the postcodes of the landed schools and food businesses, as raw files.
 
 Meant to run in its own container, launched by the staging DAG before staging step 4. Unlike the
-other scrapers, the list of what to fetch comes from MongoDB: the postcodes of one landed Ofsted run
-(every school) and of one landed FSA run (only the businesses without coordinates). The responses are
-saved exactly as received, one folder per run, then loaded by docker_scripts/mongo_loader:
+other scrapers, the list of what to fetch comes from MongoDB: the postcodes of every loaded full Ofsted
+run (every school: an older release can have schools that the newest one no longer has) and of the latest
+loaded full FSA run (only the businesses without coordinates), or of the given runs. Runs without a
+marker in `loaded_runs` (load not finished) are ignored. The responses are saved exactly as received,
+one folder per run, then loaded by docker_scripts/mongo_loader:
 
     <output-dir>/<run-id>/
         bulk/batch_0001.json   POST /postcodes {"postcodes": [...]} response (up to 100 postcodes):
@@ -77,8 +79,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Save postcodes.io lookups for the landed postcodes.")
     parser.add_argument("--output-dir", default="/data/landing/postcodes", help="folder that holds one sub-folder per run")
     parser.add_argument("--run-id", help="name of this run's folder (default: UTC timestamp, e.g. 20261120T090000Z)")
-    parser.add_argument("--fsa-run", help="landed FSA run to read (default: the latest full run)")
-    parser.add_argument("--ofsted-run", help="landed Ofsted run to read (default: the latest full run)")
+    parser.add_argument("--fsa-run", help="loaded FSA run to read (default: the latest full run)")
+    parser.add_argument("--ofsted-run", help="loaded Ofsted run to read (default: every full run)")
     parser.add_argument("--max-age-days", type=int, default=90, help="fetch again a postcode looked up longer ago (default 90)")
     parser.add_argument("--pause", type=float, default=0.2, help="seconds between two API calls (default 0.2)")
     parser.add_argument("--reverse-radius", type=int, default=2000,
@@ -105,16 +107,17 @@ def mongo_db():
     return client, client[os.environ["MONGO_DB"]]
 
 
-def resolve_run(db, source, run_id):
-    """(run_id, sample) of the run to read: the given one, or the latest full run; None if there is none."""
-    collection = db[SOURCES[source][0]]
+def resolve_runs(db, source, run_id):
+    """[(run_id, sample)] of the loaded runs to read: the given one, or every full Ofsted run / the latest
+    full FSA run; empty if there is none."""
     if run_id:
-        doc = collection.find_one({"run_id": run_id}, {"sample": 1})
-        if doc is None:
-            raise ValueError(f"{source} run {run_id!r} is not in {collection.name}")
-        return run_id, bool(doc.get("sample"))
-    runs = collection.distinct("run_id", {"sample": False})
-    return (max(runs), False) if runs else None
+        marker = db["loaded_runs"].find_one({"_id": f"{source}:{run_id}"})
+        if marker is None:
+            raise ValueError(f"{source} run {run_id!r} is not loaded in full (no marker in loaded_runs): "
+                             f"run mongo_loader on its folder")
+        return [(run_id, marker["sample"])]
+    runs = sorted(m["run_id"] for m in db["loaded_runs"].find({"source": source, "sample": False}))
+    return [(r, False) for r in (runs if source == "ofsted" else runs[-1:])]
 
 
 def wanted_postcodes(db, source, run_id):
@@ -197,20 +200,20 @@ def main(argv=None):
         source_runs, sample, wanted = {}, False, set()
         for source, given in (("ofsted", args.ofsted_run), ("fsa", args.fsa_run)):
             try:
-                resolved = resolve_run(db, source, given)
+                resolved = resolve_runs(db, source, given)
             except ValueError as e:
                 log.error("%s", e)
                 return EXIT_BAD_CONFIG
-            if resolved is None:
-                log.warning("%s: no full run landed, skipped", source)
+            if not resolved:
+                log.warning("%s: no full run loaded, skipped", source)
                 continue
-            source_run, source_sample = resolved
-            postcodes, records, not_full = wanted_postcodes(db, source, source_run)
-            log.info("%s run %s%s: %d records read, %d distinct full postcodes, %d not full (not looked up)",
-                     source, source_run, " (sample)" if source_sample else "", records, len(postcodes), not_full)
-            source_runs[source] = source_run
-            sample = sample or source_sample
-            wanted |= postcodes
+            for source_run, source_sample in resolved:
+                postcodes, records, not_full = wanted_postcodes(db, source, source_run)
+                log.info("%s run %s%s: %d records read, %d distinct full postcodes, %d not full (not looked up)",
+                         source, source_run, " (sample)" if source_sample else "", records, len(postcodes), not_full)
+                sample = sample or source_sample
+                wanted |= postcodes
+            source_runs[source] = [r for r, _ in resolved]
         if not source_runs:
             log.error("no Ofsted or FSA run to read")
             return EXIT_BAD_CONFIG

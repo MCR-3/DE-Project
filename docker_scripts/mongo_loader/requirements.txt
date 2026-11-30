@@ -1,1 +1,4 @@
-pymongo
+pymongo==4.20.2
+
+# dependencies of the packages above, pinned to the versions tested together
+dnspython==2.9.2

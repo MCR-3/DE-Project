@@ -1,2 +1,9 @@
-requests
-pymongo
+pymongo==4.20.2
+requests==2.34.2
+
+# dependencies of the packages above, pinned to the versions tested together
+certifi==2026.11.20
+charset-normalizer==3.5.3
+dnspython==2.9.2
+idna==3.20
+urllib3==2.8.0

@@ -6,10 +6,25 @@ The warehouse reads only the `staging` schema of `project-db` (`raw.*` is delete
 ## Which runs to read
 
 - `staging.stg_load_log` has one row per source (`fsa`, `ofsted`, `postcodes`) and run that was fully staged
-  and reconciled. A run that is not there is in progress or failed: do not read it.
-- **Latest full run of a source**: `SELECT run_id FROM staging.stg_load_log WHERE source = 'fsa' AND NOT
-  sample ORDER BY run_id DESC LIMIT 1`. Sample runs only cover a few authorities and must never be used as
-  the state of the source.
+  and reconciled. A run that is not there is in progress or failed: do not read it. Being there is **not
+  enough**: the run may be a sample or a partial one.
+- **Only `NOT sample AND complete` runs are the state of a source.** `sample`: the landed run covers a few
+  authorities only. `complete`: staging copied every landed row (`copied_rows = landed_rows`); it is false
+  for a partial run (`STAGING_SAMPLE_PERCENT` below 100) and for an old run whose counts are unknown (NULL).
+- **Latest complete run of a source**: `SELECT run_id FROM staging.stg_load_log WHERE source = '<source>' AND
+  NOT sample AND complete ORDER BY published_date DESC NULLS LAST, run_id DESC LIMIT 1`. `published_date` is
+  the release date of an Ofsted run, because an older release can be landed after a newer one (ADR 0005). It is
+  NULL for the other sources, ordered by `run_id`. "Newer" below follows the same order;
+  `stg_school.last_seen_published_date` is the release of `last_seen_run_id`.
+- **Filtering runs is not enough.** `stg_school` and `stg_food_establishment` have one row per school or
+  business, so a newer run that must not be read (partial, unknown or not finalized) has replaced the
+  `run_id` / `last_seen_run_id` of the rows it wrote, and skipping it loses those rows. Before reading, check
+  that no row was last seen in such a run newer than the latest complete one, or in any such run if there is
+  no complete one. The dbt test `only_complete_runs` does it and stops the build. It does not check finalized
+  sample runs: a sample run staged after a complete run still hides the rows it wrote.
+- A partial run restaged at 100 % becomes complete under the same `run_id`, only when its `finalize_*` step
+  succeeds. `copy-raw` refuses to copy a complete run only in part; if its MongoDB documents change before
+  it is finalized again, it can be logged as not complete.
 - Every `stg_*` row has `run_id` (the run that last wrote its values) and `loaded_at`.
 
 ## Tables
@@ -62,14 +77,18 @@ The warehouse reads only the `staging` schema of `project-db` (`raw.*` is delete
 - Ratings join their level by **value**: `stg_fsa_inspection.rating_value = stg_fsa_rating.rating_key_name`.
   The FSA `/Ratings` list only has FHIS keys for the statuses (`fhis_awaiting_inspection_en-gb`), while English
   businesses use `fhrs_awaitinginspection_en-gb`, so joining on `rating_key` loses about 23 % of them.
-- `AwaitingPublication` (inspected, not yet published, has a date) exists besides 0-5, AwaitingInspection and
-  Exempt. Treat it as unrated in KPIs.
+- `AwaitingPublication` (inspected, not yet published) exists besides 0-5, AwaitingInspection and Exempt.
+  Treat it as unrated in KPIs.
+- **`rating_date` 1900-01-01 is a placeholder, not a date.** Staging keeps it (it only turns 1901 into NULL). In
+  the full run of 2026-11-30, it is the date of all 61 `AwaitingPublication` businesses and of one business
+  rated 4 (FHRSID 1559499). The rating itself can be used, but not its date. Ratings without a date (AwaitingInspection,
+  Exempt) are dated by their first fetch in the fact table, so never compute an inspection age from them.
 
 ## Closures (SCD2)
 
 - `stg_school` and `stg_food_establishment` are never deleted from. `last_seen_run_id` / `last_seen_date` are
   the last run in which the school or business appeared in the source (and its fetch date). **A row whose
-  `last_seen_run_id` is not the latest full run of its source has disappeared from the source** -> close its
+  `last_seen_run_id` is not the latest complete run of its source has disappeared from the source** -> close its
   `Dim_Institution` version (`Valid_To`, `Is_Current = false`).
 - `last_seen_*` is updated even when the row was quarantined in that run (it still exists); only a record whose
   key itself is broken (URN / FHRSID) cannot be matched and looks closed (see `stg_quarantine`).
@@ -101,7 +120,7 @@ The warehouse reads only the `staging` schema of `project-db` (`raw.*` is delete
 ## Data quality
 
 - `staging.v_dq_report`: per run and step, the number of checks, the run-level checks that failed, the rows
-  quarantined and why, and whether the run was finalized.
+  quarantined and why, and whether the run was finalized (`finalized`) and copied in full (`complete`).
 - `staging.stg_load_log.row_counts`: the reconciliation of the run (per table: loaded / quarantined / newer /
   excluded).
 - See [`dq-results.md`](dq-results.md).

@@ -19,6 +19,9 @@ SELECT d.source, d.run_id, d.stage, bool_or(d.sample) AS sample, max(d.checked_a
        (SELECT count(*) FROM staging.stg_quarantine q WHERE q.run_id = d.run_id AND q.stage = d.stage) AS rows_quarantined,
        string_agg(substr(d.check_name, 5) || '=' || d.failed_count, ', ' ORDER BY d.check_name)
            FILTER (WHERE d.severity = 'row' AND d.failed_count > 0) AS quarantine_reasons,
-       EXISTS (SELECT 1 FROM staging.stg_load_log l WHERE l.source = d.source AND l.run_id = d.run_id) AS finalized
+       EXISTS (SELECT 1 FROM staging.stg_load_log l WHERE l.source = d.source AND l.run_id = d.run_id) AS finalized,
+       -- the finalized run had been copied in full (stg_load_log)
+       EXISTS (SELECT 1 FROM staging.stg_load_log l
+               WHERE l.source = d.source AND l.run_id = d.run_id AND l.complete) AS complete
 FROM d
 GROUP BY d.source, d.run_id, d.stage;

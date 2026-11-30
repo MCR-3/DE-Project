@@ -30,7 +30,7 @@ against the dbt warehouse (`docker_scripts/warehouse_dbt`, see `docs/warehouse/R
   district matching); `fsa_authority_id` added; `website` is the FSA `Url`; `region` uses Ofsted names.
 - `stg_school`: `la_code` VARCHAR; `source_file` -> `published_date` (the release's "as at" date) + `run_id`;
   added `admin_district_code/name`, `admin_county_code/name`, `match_method`, `reverse_distance_m`,
-  `last_seen_run_id`, `last_seen_date`.
+  `last_seen_run_id`, `last_seen_date`, `last_seen_published_date`.
 - `stg_food_establishment`: `la_code` VARCHAR; `last_extract_date` -> `last_seen_date` + `last_seen_run_id` +
   `published_date`; added `postcode_is_partial`, `coord_source`.
 - `stg_ofsted_inspection`: `source_file` -> `published_date` + `run_id`; added `laestab_at_inspection`,
@@ -52,7 +52,7 @@ against the dbt warehouse (`docker_scripts/warehouse_dbt`, see `docs/warehouse/R
   source record, the reasons, the step and the time), so that it is written in the same transaction as the
   load.
 - Checks are recorded in `staging.stg_dq_result` with a severity: `run` (fails the whole run: empty source,
-  fewer than 90 % of the previous full run's rows, more than 5 % quarantined), `row` (rows quarantined per
+  fewer than 90 % of the previous complete run's rows, more than 5 % quarantined), `row` (rows quarantined per
   reason), `info`. A run is only finalized when every source record is explained (loaded, quarantined,
   superseded by a newer run or excluded on purpose). See ADR 0004.
 - The demo query `v_venue_latest` must pick the rating seen last (`last_seen_run_id`), not the latest date.
@@ -98,7 +98,9 @@ and measure), `Raw_Score` / `Normalised_Score`, the five dimensions and their SC
 - `v_school_last_inspection` is not a separate view: it is part of the Q4 query (`mart_q4`).
 - The five queries are dbt models, `gold.mart_q1` to `gold.mart_q5`. Q1 keeps every authority with a `rank`
   column (the top 5 is `rank <= 5`) instead of `LIMIT 5`.
-- Q4's reference date is the latest FSA fetch date in the warehouse, not the fixed date `2026-11-18`.
+- Q4's reference date is the latest FSA fetch date in the warehouse, not the fixed date `2026-11-18`. Its food
+  inspection age uses only the venues rated 0-5 with a real date: exempt venues have no inspection date, and
+  the FSA writes `1900-01-01` for the ones awaiting publication (and for one rated venue).
 - **Q2, Q3 and Q5 have data-gap conditions** that the report's definitions do not have, so that a lack of
   data is not read as a result:
   - Q2: only authorities with at least one FSA venue; otherwise an authority without FSA data has "zero

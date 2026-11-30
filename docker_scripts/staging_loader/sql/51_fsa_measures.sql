@@ -1,4 +1,4 @@
--- Step 5 (FSA): rows of stg_inspection_measure for the FSA ratings of one FSA run (TODO 5-9 .. 5-12).
+-- Step 5 (FSA): rows of stg_inspection_measure for the FSA ratings of one FSA run.
 -- Run by `stage --step fsa_measures`, after step 3 for the same run.
 -- Same two-transaction rule as the other steps (split at `-- @@ load`).
 --
@@ -22,7 +22,9 @@ ANALYZE fsa_rated;
 
 CREATE TEMP TABLE fsa_measure AS
 SELECT f.source_key, f.fsa_inspection_id, m.measure_code, v.value AS level_text,
-       CASE WHEN v.value ~ '^\d{1,4}$' THEN v.value::SMALLINT END AS raw_score,
+       -- the overall rating is a score only when it is 0-5
+       CASE WHEN v.value ~ CASE WHEN m.is_overall THEN '^[0-5]$' ELSE '^\d{1,4}$' END
+            THEN v.value::SMALLINT END AS raw_score,
        m.is_overall, m.min_value, m.max_value,
        -- sub-scores: the value is a score descriptor of its category
        CASE WHEN m.is_overall THEN TRUE
@@ -37,8 +39,8 @@ CROSS JOIN LATERAL (
                 ELSE staging.blank_to_null(f.payload->'scores'->>m.source_field) END AS value
 ) v
 WHERE v.value IS NOT NULL;                                            -- 5-10 missing sub-score: no row
--- the overall rating is a score only when it is 0-5
-UPDATE fsa_measure SET raw_score = NULL WHERE is_overall AND level_text !~ '^[0-5]$';
+-- no UPDATE of fsa_measure before this index: the index could not be used in this transaction
+-- (pg_index.indcheckxmin), and the checks below would read the whole table once per rating
 CREATE INDEX ON fsa_measure (source_key);
 ANALYZE fsa_measure;
 
@@ -72,7 +74,15 @@ SELECT current_setting('staging.run_id'), 'fsa_measures', c.check_name, c.severi
        coalesce(s.sample, FALSE)
 FROM stats s CROSS JOIN LATERAL (
     SELECT 'establishments_staged', 'run', CASE WHEN s.establishments_ok THEN 0 ELSE 1 END, NULL::BIGINT
-    UNION ALL SELECT 'ratings_present', 'run', CASE WHEN s.ratings = 0 THEN 1 ELSE 0 END, s.ratings
+    -- no rating to unpivot, unless newer runs hold all of them (an older run staged again)
+    UNION ALL SELECT 'ratings_present', 'run',
+                     CASE WHEN s.ratings = 0 AND NOT EXISTS (
+                              SELECT 1 FROM raw.fsa_establishments r
+                              JOIN staging.stg_fsa_inspection fi
+                                ON fi.fhrs_id = staging.to_int(r.payload->>'FHRSID')
+                               AND fi.rating_date IS NOT DISTINCT FROM staging.parse_fsa_date(r.payload->>'RatingDate')
+                              WHERE r.run_id = current_setting('staging.run_id'))
+                          THEN 1 ELSE 0 END, s.ratings
     UNION ALL SELECT 'quarantine_rate', 'run',
                      CASE WHEN s.ratings > 0 AND s.quarantined > 0.05 * s.ratings THEN 1 ELSE 0 END, s.quarantined
     UNION ALL SELECT 'row_score_invalid', 'row',

@@ -16,5 +16,4 @@ sources:
       - name: stg_ofsted_inspection
       - name: stg_fsa_inspection
       - name: stg_inspection_measure
-      - name: stg_postcode
       - name: stg_load_log

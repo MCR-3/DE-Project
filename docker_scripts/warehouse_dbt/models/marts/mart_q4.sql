@@ -2,8 +2,10 @@
 -- schools and food establishments? Inspection age is counted in days up to the analysis reference date:
 -- the latest fetch date of the FSA data in the warehouse (the date the newest run received it; the
 -- fetch date replaced the API's ExtractDate). Schools use their latest inspection of any type (graded
--- or not); venues awaiting inspection have no real inspection date and are left out. Local Authorities
--- are compared with the median across all Local Authorities.
+-- or not). Only venues with a 0-5 rating and a real inspection date are used: the others (awaiting
+-- inspection, exempt) are dated by their first fetch, and the FSA writes 1900-01-01 when it has no date
+-- (awaiting publication, and some rated venues). Local Authorities are compared with the median across all
+-- Local Authorities.
 WITH reference_date AS (
     SELECT MAX(last_fetch_date) AS ref_date
     FROM {{ ref('fact_inspection_measure') }}
@@ -48,7 +50,8 @@ venues AS (
         AVG(date_diff('day', v.rating_date, r.ref_date)) AS food_age
     FROM {{ ref('v_venue_latest') }} v
     CROSS JOIN reference_date r
-    WHERE v.status <> 'AwaitingInspection'
+    WHERE v.rating IS NOT NULL
+        AND v.rating_date > DATE '1900-01-01'
     GROUP BY v.la_code
 ),
 
