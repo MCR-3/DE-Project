@@ -45,12 +45,11 @@ POSTCODES_DIR = "/data/landing/postcodes"
 # "every pending full run" / "the latest".
 FSA_RUN = "{{ params.fsa_run or '' }}"
 # Share of the FSA establishments and Ofsted schools that copy-raw keeps (deterministic by source key),
-# from .env; 5 by default because a full FSA run did not fit in the memory of smaller machines
-# (docs/staging/memory.md).
-# Set STAGING_SAMPLE_PERCENT=100 in .env on a machine that can stage everything, then `docker compose up -d`:
-# the next run also restages the runs copied in part before. Below 100, copy-raw fails once its source has
-# a complete run, and warehouse_load only builds the test warehouse (include_sample).
-STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT") or "5"
+# from .env. Empty: staging_loader uses 100 if Docker has at least 3.5 GiB of memory in total, else 5. With 100
+# and less memory, `init` (the first task) fails (docs/staging/memory.md). After a change in .env, run
+# `docker compose up -d`. At 100, the run also restages the runs copied in part before. Below 100, copy-raw
+# fails once its source has a complete run, and warehouse_load only builds the test warehouse (include_sample).
+STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT", "")
 OFSTED_RUN = "{{ params.ofsted_run or '' }}"
 
 with DAG(

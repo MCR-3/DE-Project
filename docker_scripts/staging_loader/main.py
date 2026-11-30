@@ -28,8 +28,9 @@ Sub-commands:
 
   * Configuration from the environment: DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD (Airflow
     connection `project-db`), MONGO_HOST, MONGO_PORT, MONGO_DB, MONGO_USER, MONGO_PASSWORD (connection
-    `project-mongo`), optional MONGO_AUTH_SOURCE (default `admin`), optional STAGING_SAMPLE_PERCENT
-    (default `5`).
+    `project-mongo`), optional MONGO_AUTH_SOURCE (default `admin`), optional STAGING_SAMPLE_PERCENT.
+    Empty: 100 if Docker has at least 3.5 GiB of memory in total, else 5. 100 with less memory than
+    that is refused (exit 2) by `init` and `copy-raw`; a lower value is used as it is.
   * Exit code: 0 ok, 1 failure, 2 bad config (non-zero makes the Airflow task fail).
 """
 
@@ -53,7 +54,9 @@ EXIT_FAILURE = 1
 EXIT_BAD_CONFIG = 2
 
 BATCH_SIZE = 1000
-SAMPLE_PERCENT = float(os.environ.get("STAGING_SAMPLE_PERCENT", "5"))
+MEMINFO = Path("/proc/meminfo")  # in a container: the memory of the Docker host (or VM)
+MIN_MEMORY_KIB = int(3.5 * 1024 * 1024)  # total memory Docker needs to stage 100 % (docs/staging/memory.md)
+LOW_MEMORY_PERCENT = 5.0
 LOADED_RUNS = "loaded_runs"  # written by mongo_loader once a run is loaded in full
 SAMPLE_COLLECTIONS = {"raw_fsa_establishments", "raw_ofsted_schools"}
 
@@ -157,14 +160,38 @@ def raw_table(collection):
     return "raw." + collection.removeprefix("raw_")
 
 
-def keep_document(collection, source_key, sample_percent=SAMPLE_PERCENT):
-    """Deterministically keep sample_percent% of large fact collections by source_key."""
-    if collection not in SAMPLE_COLLECTIONS or sample_percent >= 100:
+def sample_percent():
+    """Share (in %) of the large collections to copy. Raises ValueError if it is invalid, or 100 without
+    enough memory. Total memory, not free memory: it does not change from one task to the next."""
+    value = os.environ.get("STAGING_SAMPLE_PERCENT", "").strip()
+    total = re.search(r"^MemTotal:\s+(\d+) kB", MEMINFO.read_text(), re.MULTILINE)
+    if not total:
+        raise ValueError(f"no MemTotal in {MEMINFO}")
+    total_kib = int(total.group(1))
+    enough = total_kib >= MIN_MEMORY_KIB
+    memory = f"Docker has {total_kib / 1024**2:.2f} GiB of memory in total, 100% needs {MIN_MEMORY_KIB / 1024**2:.1f} GiB"
+    if not value:
+        percent = 100.0 if enough else LOW_MEMORY_PERCENT
+        log.info("STAGING_SAMPLE_PERCENT is empty: using %g%% (%s)", percent, memory)
+        return percent
+    try:
+        percent = float(value)
+    except ValueError:
+        percent = 0.0
+    if not 0 < percent <= 100:
+        raise ValueError(f"STAGING_SAMPLE_PERCENT must be empty or a number above 0 and up to 100, got {value!r}")
+    if percent == 100 and not enough:
+        raise ValueError(f"STAGING_SAMPLE_PERCENT=100 but there is not enough memory: {memory}. Give Docker more "
+                         f"memory, or leave STAGING_SAMPLE_PERCENT empty in .env to copy {LOW_MEMORY_PERCENT:g}%")
+    return percent
+
+
+def keep_document(collection, source_key, percent):
+    """Deterministically keep percent% of large fact collections by source_key."""
+    if collection not in SAMPLE_COLLECTIONS or percent >= 100:
         return True
-    if sample_percent <= 0:
-        return False
     bucket = zlib.crc32(str(source_key).encode("utf-8")) % 10_000
-    return bucket < int(sample_percent * 100)
+    return bucket < int(percent * 100)
 
 
 # --------------------------------------------------------------------------------------------- init
@@ -244,7 +271,7 @@ def pending_runs(pg, db, source, restage=False):
     return sorted(r for r in loaded if r not in staged)
 
 
-def copy_collection(pg, db, source, collection, run_id):
+def copy_collection(pg, db, source, collection, run_id, percent):
     """Copy one run of one collection; returns (landed, selected, rows in raw after the copy)."""
     table = raw_table(collection)
     sql = f"INSERT INTO {table} ({', '.join(ENVELOPE)}) VALUES %s ON CONFLICT (run_id, source_key) DO NOTHING"
@@ -258,7 +285,7 @@ def copy_collection(pg, db, source, collection, run_id):
                                  f"(landed before the sample / fetch_date fields?)")
             landed += 1
             full_run = full_run or not doc["sample"]
-            if not keep_document(collection, doc["source_key"]):
+            if not keep_document(collection, doc["source_key"], percent):
                 continue
             batch.append(tuple(Json(doc[f]) if f == "payload" else doc[f] for f in ENVELOPE))
             if len(batch) >= BATCH_SIZE:
@@ -282,8 +309,8 @@ def copy_collection(pg, db, source, collection, run_id):
     return landed, total, copied
 
 
-def run_copy_raw(pg, db, source, run_id=None, with_pending=False):
-    restage = SAMPLE_PERCENT >= 100 and SOURCES[source][0] in SAMPLE_COLLECTIONS
+def run_copy_raw(pg, db, source, percent, run_id=None, with_pending=False):
+    restage = percent >= 100 and SOURCES[source][0] in SAMPLE_COLLECTIONS
     if run_id and not db[LOADED_RUNS].find_one({"_id": f"{source}:{run_id}"}):
         raise ValueError(f"{source} run {run_id} is not loaded in full in MongoDB (no marker in {LOADED_RUNS}): "
                          f"run mongo_loader on its folder")
@@ -293,10 +320,10 @@ def run_copy_raw(pg, db, source, run_id=None, with_pending=False):
     if not runs:
         log.info("%s: no pending full run to copy", source)
         return
-    log.info("%s: %d run(s) to copy (sample=%.2f%%): %s", source, len(runs), SAMPLE_PERCENT, ", ".join(runs))
+    log.info("%s: %d run(s) to copy (sample=%.2f%%): %s", source, len(runs), percent, ", ".join(runs))
     for run in runs:
         for collection in SOURCES[source]:
-            landed, documents, copied = copy_collection(pg, db, source, collection, run)
+            landed, documents, copied = copy_collection(pg, db, source, collection, run, percent)
             # more rows than selected: copied before with a higher percentage, and kept
             if not documents <= copied <= landed:
                 raise ValueError(f"{collection} run {run}: {documents} of {landed} documents selected from "
@@ -381,6 +408,12 @@ def main(argv=None):
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     args = parse_args(argv)
+    if args.command in ("init", "copy-raw"):  # `init` too, so the DAG stops at its first task
+        try:
+            percent = sample_percent()
+        except (ValueError, OSError) as e:
+            log.error("%s", e)
+            return EXIT_BAD_CONFIG
     try:
         pg = pg_connect()
         client, db = mongo_db()
@@ -395,7 +428,7 @@ def main(argv=None):
         if args.command == "init":
             run_init(pg, db)
         elif args.command == "copy-raw":
-            run_copy_raw(pg, db, args.source, args.run_id, args.with_pending)
+            run_copy_raw(pg, db, args.source, percent, args.run_id, args.with_pending)
         elif args.command == "stage":
             run_stage(pg, db, args.step, args.run_id, args.with_pending)
     except DQFailed as e:
