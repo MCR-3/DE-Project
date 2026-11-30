@@ -32,6 +32,13 @@ The loading is append-only: a run adds its documents and never touches the previ
 how the rating history builds up. A unique index on (run_id, source_key) makes a retry safe: the
 documents that a failed attempt already inserted are skipped, not duplicated.
 
+Once every dataset is in, the run gets its marker in the `loaded_runs` collection (docs/adr/0007):
+
+    {"_id": "fsa:<run_id>", "source": "fsa", "run_id": "...", "sample": false, "loaded_at": <UTC datetime>}
+
+It is removed when a load of the run starts and written again at the end, so a run being loaded, or
+whose load failed, has none. Whatever reads the landed runs must ignore the ones without a marker.
+
   * Command-line arguments: filled in by the DAG through `DockerOperator(command=[...])`.
   * Configuration from the environment: MONGO_HOST, MONGO_PORT, MONGO_DB, MONGO_USER, MONGO_PASSWORD
     (the DAG injects them from the Airflow connection `project-mongo`), optional MONGO_AUTH_SOURCE
@@ -59,6 +66,7 @@ EXIT_BAD_CONFIG = 2
 
 BATCH_SIZE = 1000
 DUPLICATE_KEY = 11000
+LOADED_RUNS = "loaded_runs"  # one marker per run loaded in full
 
 
 def parse_args(argv=None):
@@ -193,8 +201,15 @@ def main(argv=None):
     ingested_at = datetime.now(timezone.utc)
     try:
         db = client[db_name]
+        marker = {"_id": f"{manifest['source']}:{manifest['run_id']}"}
+        db[LOADED_RUNS].delete_one(marker)
         for dataset in manifest["datasets"]:
             load_dataset(db, manifest, dataset, run_dir, ingested_at)
+        db[LOADED_RUNS].replace_one(marker, {
+            "source": manifest["source"], "run_id": manifest["run_id"], "sample": manifest["sample"],
+            "loaded_at": datetime.now(timezone.utc),
+        }, upsert=True)
+        log.info("%s run %s: marked as loaded in %s", manifest["source"], manifest["run_id"], LOADED_RUNS)
     except (PyMongoError, OSError, ValueError, KeyError, TypeError):
         log.exception("script failed")
         return EXIT_FAILURE
