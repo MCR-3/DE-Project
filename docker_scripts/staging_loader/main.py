@@ -8,11 +8,15 @@ Sub-commands:
                 (sql/0*.sql, all idempotent) and reload the seeds (seeds/*.csv). Safe to run again.
     copy-raw    Copy the documents of the runs to stage from MongoDB to raw.* (JSONB), streamed in
                 batches. Without --run-id: every full run (`sample: false`) of the source that is not
-                in staging.stg_load_log yet, oldest first. With --run-id: that run only, sample or not
-                (for tests). Copying a run again is a no-op (primary key (run_id, source_key)).
-    stage       Run one staging step (an SQL file of sql/) on the runs to stage, same run selection as
-                copy-raw (the run must be copied first). Each SQL file has two parts, split at the
-                `-- @@ load` line, run as two transactions: the checks, written to
+                in staging.stg_load_log yet, or whose restage is in progress, oldest first; with
+                STAGING_SAMPLE_PERCENT=100 also every run logged as incomplete (copied only in part).
+                With --run-id: that run only, sample or not (for tests). Copying only adds missing rows
+                (primary key (run_id, source_key)): a lower percentage never removes any. Fails if a
+                full run would stay partial while its source already has a complete one.
+    stage       Run one staging step (an SQL file of sql/) on the runs to stage: the given run, or the
+                full runs not logged yet or being restaged (never chosen from the percentage; the run
+                must be copied first). A finalized FSA / Ofsted run without raw rows is skipped.
+                Each SQL file has two parts, split at the `-- @@ load` line, run as two transactions: the checks, written to
                 staging.stg_dq_result and committed even when they fail; then, only if no run-level
                 check failed, the load (row-level problems go to staging.stg_quarantine in the same
                 transaction). A failed run-level check exits 1 with nothing loaded.
@@ -62,6 +66,9 @@ SEEDS = {
     "ofsted_level.csv": "staging.stg_ofsted_level",
     "measure.csv": "staging.stg_measure",
 }
+
+# source -> the stg_* table with one row per document of its main collection (in stg_load_log.row_counts)
+MAIN_TARGETS = {"fsa": "stg_food_establishment", "ofsted": "stg_school", "postcodes": "stg_postcode"}
 
 # staging step -> (source, SQL file, tables whose row counts are logged after the step)
 STEPS = {
@@ -159,31 +166,68 @@ def run_init(pg, db):
                 cur.copy_expert(f"COPY {table} FROM STDIN WITH (FORMAT csv, HEADER true)", f)
             cur.execute(f"SELECT count(*) FROM {table}")
             log.info("seed %s: %d rows in %s", file_name, cur.fetchone()[0], table)
+        fill_row_totals(cur, db)
+
+
+def landed_rows(db, source, run_id):
+    """Documents of the run in the source's main collection (the one copy-raw may cut)."""
+    return db[SOURCES[source][0]].count_documents({"run_id": run_id})
+
+
+def fill_row_totals(cur, db):
+    """Fill landed_rows / copied_rows of the runs logged before these columns existed.
+
+    The outcomes in row_counts add up to the rows copied when the run was last finalized; MongoDB still
+    has the landed ones. A run no longer in MongoDB keeps NULLs: unknown, so not complete.
+    """
+    cur.execute("SELECT source, run_id, row_counts FROM staging.stg_load_log "
+                "WHERE landed_rows IS NULL OR copied_rows IS NULL")
+    for source, run_id, row_counts in cur.fetchall():
+        copied = sum((row_counts or {}).get(MAIN_TARGETS[source], {}).values())
+        landed = landed_rows(db, source, run_id)
+        # a postcode run found entirely in the cache really has no document
+        if landed == 0 and (copied > 0 or source != "postcodes"):
+            log.warning("%s run %s: not in MongoDB any more, completeness unknown (read as incomplete)",
+                        source, run_id)
+            continue
+        cur.execute("UPDATE staging.stg_load_log SET landed_rows = %s, copied_rows = %s "
+                    "WHERE source = %s AND run_id = %s", (landed, copied, source, run_id))
+        log.info("%s run %s: logged before the row totals, %d of %d landed rows had been copied",
+                 source, run_id, copied, landed)
 
 
 # ----------------------------------------------------------------------------------------- copy-raw
 
-def pending_runs(pg, db, source):
-    """Full runs of the source in MongoDB that staging has not finished yet, oldest first."""
+def pending_runs(pg, db, source, restage=False):
+    """Full runs of the source in MongoDB that staging has not finished yet, oldest first.
+
+    A run logged as incomplete is pending while it has raw rows (its restage is in progress), or always
+    with `restage`. Only copy-raw uses `restage`: the other steps follow what was copied, so changing the
+    percentage between two steps never drops a run.
+    """
     landed = db[SOURCES[source][0]].distinct("run_id", {"sample": False})
     with pg.cursor() as cur:
-        cur.execute("SELECT run_id FROM staging.stg_load_log WHERE source = %s", (source,))
+        cur.execute("SELECT l.run_id FROM staging.stg_load_log l WHERE l.source = %s AND (l.complete OR NOT "
+                    f"(%s OR EXISTS (SELECT 1 FROM {raw_table(SOURCES[source][0])} r WHERE r.run_id = l.run_id)))",
+                    (source, restage))
         staged = {row[0] for row in cur.fetchall()}
     return sorted(r for r in landed if r not in staged)
 
 
-def copy_collection(pg, db, collection, run_id):
-    """Copy one run of one collection; returns (selected documents, rows in raw after the copy)."""
+def copy_collection(pg, db, source, collection, run_id):
+    """Copy one run of one collection; returns (landed, selected, rows in raw after the copy)."""
     table = raw_table(collection)
     sql = f"INSERT INTO {table} ({', '.join(ENVELOPE)}) VALUES %s ON CONFLICT (run_id, source_key) DO NOTHING"
     cursor = db[collection].find({"run_id": run_id}, {"_id": 0}, batch_size=BATCH_SIZE)
-    total, batch = 0, []
+    landed, total, batch, full_run = 0, 0, [], False
     with pg, pg.cursor() as cur:  # one transaction per collection and run
         for doc in cursor:
             missing = [f for f in ENVELOPE if f not in doc]
             if missing:
                 raise ValueError(f"{collection} run {run_id}: a document has no {missing} "
                                  f"(landed before the sample / fetch_date fields?)")
+            landed += 1
+            full_run = full_run or not doc["sample"]
             if not keep_document(collection, doc["source_key"]):
                 continue
             batch.append(tuple(Json(doc[f]) if f == "payload" else doc[f] for f in ENVELOPE))
@@ -195,27 +239,52 @@ def copy_collection(pg, db, collection, run_id):
             total += len(batch)
         cur.execute(f"SELECT count(*) FROM {table} WHERE run_id = %s", (run_id,))
         copied = cur.fetchone()[0]
-    return total, copied
+        # A partial run would take over some rows of the complete one (one row per school / business),
+        # which the warehouse could then no longer read. Raising rolls this copy back.
+        if full_run and copied < landed:
+            cur.execute("SELECT max(run_id) FROM staging.stg_load_log "
+                        "WHERE source = %s AND NOT sample AND complete", (source,))
+            complete_run = cur.fetchone()[0]
+            if complete_run:
+                raise ValueError(f"{collection} run {run_id}: only {copied} of {landed} rows would be copied, but "
+                                 f"{source} already has a complete run ({complete_run}): set "
+                                 f"STAGING_SAMPLE_PERCENT=100 (or test a partial run in another database)")
+    return landed, total, copied
 
 
 def run_copy_raw(pg, db, source, run_id=None):
-    runs = [run_id] if run_id else pending_runs(pg, db, source)
+    restage = SAMPLE_PERCENT >= 100 and SOURCES[source][0] in SAMPLE_COLLECTIONS
+    runs = [run_id] if run_id else pending_runs(pg, db, source, restage)
     if not runs:
         log.info("%s: no pending full run to copy", source)
         return
     log.info("%s: %d run(s) to copy (sample=%.2f%%): %s", source, len(runs), SAMPLE_PERCENT, ", ".join(runs))
     for run in runs:
         for collection in SOURCES[source]:
-            documents, copied = copy_collection(pg, db, collection, run)
-            if documents != copied:
-                raise ValueError(f"{collection} run {run}: {documents} documents selected from MongoDB "
-                                 f"but {copied} rows in {raw_table(collection)}")
-            if documents == 0:
+            landed, documents, copied = copy_collection(pg, db, source, collection, run)
+            # more rows than selected: copied before with a higher percentage, and kept
+            if not documents <= copied <= landed:
+                raise ValueError(f"{collection} run {run}: {documents} of {landed} documents selected from "
+                                 f"MongoDB but {copied} rows in {raw_table(collection)}")
+            if landed == 0:
                 log.warning("%s run %s: no document", collection, run)
-            log.info("%s run %s: %d documents -> %s", collection, run, documents, raw_table(collection))
+            log.info("%s run %s: %d of %d documents in %s%s", collection, run, copied, landed,
+                     raw_table(collection), "" if copied == landed else " (PARTIAL run)")
 
 
 # -------------------------------------------------------------------------------------------- stage
+
+def already_finalized(pg, source, run_id):
+    """True for a logged FSA / Ofsted run whose raw rows are gone: running a step again would only
+    replace its check results with an 'empty source' failure. (A postcode run can have no document.)"""
+    if source == "postcodes":
+        return False
+    with pg.cursor() as cur:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM staging.stg_load_log WHERE source = %s AND run_id = %s) "
+                    f"AND NOT EXISTS (SELECT 1 FROM {raw_table(SOURCES[source][0])} WHERE run_id = %s)",
+                    (source, run_id, run_id))
+        return cur.fetchone()[0]
+
 
 def run_stage(pg, db, step, run_id=None):
     source, file_name, tables = STEPS[step]
@@ -228,8 +297,13 @@ def run_stage(pg, db, step, run_id=None):
         log.info("%s: no pending full run to stage", step)
         return
     for run in runs:
-        with pg.cursor() as cur:  # session setting: seen by both transactions
-            cur.execute("SELECT set_config('staging.run_id', %s, false)", (run,))
+        if already_finalized(pg, source, run):
+            log.info("%s run %s: already finalized, nothing to do (run copy-raw first to stage it again)", step, run)
+            continue
+        with pg.cursor() as cur:  # session settings: seen by both transactions
+            # landed_rows: what raw.* is compared with to know if the run was copied in full
+            cur.execute("SELECT set_config('staging.run_id', %s, false), set_config('staging.landed_rows', %s, false)",
+                        (run, str(landed_rows(db, source, run))))
         with pg, pg.cursor() as cur:  # transaction 1: checks, committed even if they fail
             cur.execute(checks_sql)
             cur.execute("SELECT check_name, severity, failed_count, observed_value FROM staging.stg_dq_result "

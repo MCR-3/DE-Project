@@ -204,7 +204,8 @@ ON CONFLICT (inspection_number) DO UPDATE SET
     school_name_at_inspection = EXCLUDED.school_name_at_inspection,
     school_type_at_inspection = EXCLUDED.school_type_at_inspection, published_date = EXCLUDED.published_date,
     run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at
-WHERE EXCLUDED.published_date >= t.published_date OR t.published_date IS NULL;
+WHERE t.published_date IS NULL OR EXCLUDED.published_date > t.published_date
+   OR (EXCLUDED.published_date = t.published_date AND NOT staging.is_newer_full_run('ofsted', t.run_id));
 
 -- 5-11 measures of the events this run wrote: upsert, then drop the ones no longer published
 INSERT INTO staging.stg_inspection_measure AS t

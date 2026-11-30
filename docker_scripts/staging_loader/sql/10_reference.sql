@@ -54,10 +54,10 @@ FROM (
 CROSS JOIN LATERAL (SELECT coalesce(n, CASE WHEN f0 THEN 1 ELSE 0 END)::int AS failed_count) x;
 
 -- @@ load ---------------------------------------------------------------------------------------
--- (runs only if no check above failed)
+-- (runs only if no check above failed; an older run staged again never overwrites a newer one)
 
 -- 1-1 .. 1-5 stg_local_authority ------------------------------------------------------------------
-INSERT INTO staging.stg_local_authority
+INSERT INTO staging.stg_local_authority AS t
     (la_code, fsa_authority_id, la_name, region, country, website, email, run_id, loaded_at)
 SELECT btrim(r.payload->>'LocalAuthorityIdCode'),                          -- 1-2: not LocalAuthorityId
        (r.payload->>'LocalAuthorityId')::INTEGER,
@@ -74,18 +74,20 @@ WHERE r.run_id = current_setting('staging.run_id')
 ON CONFLICT (la_code) DO UPDATE SET
     fsa_authority_id = EXCLUDED.fsa_authority_id, la_name = EXCLUDED.la_name, region = EXCLUDED.region,
     country = EXCLUDED.country, website = EXCLUDED.website, email = EXCLUDED.email,
-    run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at;
+    run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at
+WHERE NOT staging.is_newer_full_run('fsa', t.run_id);
 
 -- 1-6 stg_business_type (-1 "All" is an API filter value, not a business type) --------------------
-INSERT INTO staging.stg_business_type (business_type_id, business_type_name, run_id, loaded_at)
+INSERT INTO staging.stg_business_type AS t (business_type_id, business_type_name, run_id, loaded_at)
 SELECT (payload->>'BusinessTypeId')::INTEGER, btrim(payload->>'BusinessTypeName'), run_id, now()
 FROM raw.fsa_business_types
 WHERE run_id = current_setting('staging.run_id') AND (payload->>'BusinessTypeId')::INTEGER <> -1
 ON CONFLICT (business_type_id) DO UPDATE SET
-    business_type_name = EXCLUDED.business_type_name, run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at;
+    business_type_name = EXCLUDED.business_type_name, run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at
+WHERE NOT staging.is_newer_full_run('fsa', t.run_id);
 
 -- 1-7 stg_fsa_rating, stg_fsa_score_descriptor (sources of Dim_Level) -----------------------------
-INSERT INTO staging.stg_fsa_rating
+INSERT INTO staging.stg_fsa_rating AS t
     (rating_id, rating_name, rating_key, rating_key_name, scheme_type_id, run_id, loaded_at)
 SELECT (payload->>'ratingId')::INTEGER, payload->>'ratingName', payload->>'ratingKey',
        staging.blank_to_null(payload->>'ratingKeyName'), (payload->>'schemeTypeId')::SMALLINT, run_id, now()
@@ -94,9 +96,10 @@ WHERE run_id = current_setting('staging.run_id')
 ON CONFLICT (rating_id) DO UPDATE SET
     rating_name = EXCLUDED.rating_name, rating_key = EXCLUDED.rating_key,
     rating_key_name = EXCLUDED.rating_key_name, scheme_type_id = EXCLUDED.scheme_type_id,
-    run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at;
+    run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at
+WHERE NOT staging.is_newer_full_run('fsa', t.run_id);
 
-INSERT INTO staging.stg_fsa_score_descriptor
+INSERT INTO staging.stg_fsa_score_descriptor AS t
     (descriptor_id, score_category, score, description, run_id, loaded_at)
 SELECT (payload->>'Id')::INTEGER, payload->>'ScoreCategory', (payload->>'Score')::SMALLINT,
        payload->>'Description', run_id, now()
@@ -104,4 +107,5 @@ FROM raw.fsa_score_descriptors
 WHERE run_id = current_setting('staging.run_id')
 ON CONFLICT (descriptor_id) DO UPDATE SET
     score_category = EXCLUDED.score_category, score = EXCLUDED.score, description = EXCLUDED.description,
-    run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at;
+    run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at
+WHERE NOT staging.is_newer_full_run('fsa', t.run_id);

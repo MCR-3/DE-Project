@@ -40,15 +40,18 @@ WHERE NOT (SELECT skip FROM fin_skip);
 -- @@ load ---------------------------------------------------------------------------------------
 -- (runs only if no `run` check above failed)
 
-INSERT INTO staging.stg_load_log AS t (source, run_id, sample, loaded_at, row_counts)
+INSERT INTO staging.stg_load_log AS t (source, run_id, sample, loaded_at, landed_rows, copied_rows, row_counts)
 SELECT 'postcodes', current_setting('staging.run_id'),
        coalesce((SELECT bool_or(sample) FROM raw.postcodes WHERE run_id = current_setting('staging.run_id')), FALSE),
-       now(), coalesce((SELECT jsonb_object_agg(target, outcomes) FROM (
+       now(), staging.landed_rows(),
+       (SELECT count(*) FROM raw.postcodes WHERE run_id = current_setting('staging.run_id')),
+       coalesce((SELECT jsonb_object_agg(target, outcomes) FROM (
                    SELECT target, jsonb_object_agg(outcome, n) AS outcomes
                    FROM (SELECT target, outcome, count(*) AS n FROM fin_rows GROUP BY 1, 2) x GROUP BY target) y), '{}')
 WHERE NOT (SELECT skip FROM fin_skip)
 ON CONFLICT (source, run_id) DO UPDATE SET
-    sample = EXCLUDED.sample, loaded_at = EXCLUDED.loaded_at, row_counts = EXCLUDED.row_counts;
+    sample = EXCLUDED.sample, loaded_at = EXCLUDED.loaded_at, landed_rows = EXCLUDED.landed_rows,
+    copied_rows = EXCLUDED.copied_rows, row_counts = EXCLUDED.row_counts;
 
 DELETE FROM raw.postcodes            WHERE run_id = current_setting('staging.run_id');
 DELETE FROM raw.terminated_postcodes WHERE run_id = current_setting('staging.run_id');

@@ -72,7 +72,15 @@ SELECT current_setting('staging.run_id'), 'fsa_measures', c.check_name, c.severi
        coalesce(s.sample, FALSE)
 FROM stats s CROSS JOIN LATERAL (
     SELECT 'establishments_staged', 'run', CASE WHEN s.establishments_ok THEN 0 ELSE 1 END, NULL::BIGINT
-    UNION ALL SELECT 'ratings_present', 'run', CASE WHEN s.ratings = 0 THEN 1 ELSE 0 END, s.ratings
+    -- no rating to unpivot, unless newer runs hold all of them (an older run staged again)
+    UNION ALL SELECT 'ratings_present', 'run',
+                     CASE WHEN s.ratings = 0 AND NOT EXISTS (
+                              SELECT 1 FROM raw.fsa_establishments r
+                              JOIN staging.stg_fsa_inspection fi
+                                ON fi.fhrs_id = staging.to_int(r.payload->>'FHRSID')
+                               AND fi.rating_date IS NOT DISTINCT FROM staging.parse_fsa_date(r.payload->>'RatingDate')
+                              WHERE r.run_id = current_setting('staging.run_id'))
+                          THEN 1 ELSE 0 END, s.ratings
     UNION ALL SELECT 'quarantine_rate', 'run',
                      CASE WHEN s.ratings > 0 AND s.quarantined > 0.05 * s.ratings THEN 1 ELSE 0 END, s.quarantined
     UNION ALL SELECT 'row_score_invalid', 'row',

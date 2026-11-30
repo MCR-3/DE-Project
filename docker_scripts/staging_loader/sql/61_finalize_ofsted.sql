@@ -60,6 +60,13 @@ FROM s CROSS JOIN LATERAL (
            + (NOT staging.stage_passed(current_setting('staging.run_id'), 'ofsted_inspections'))::INT
     UNION ALL SELECT 'source_present', 'run',
            CASE WHEN EXISTS (SELECT 1 FROM fin_rows WHERE target = 'stg_school') THEN 0 ELSE 1 END, NULL
+    -- run-level: raw still has the rows `schools` staged (if copy-raw added some since, run the steps again)
+    UNION ALL SELECT 'rows_changed', 'run',
+           CASE WHEN EXISTS (SELECT 1 FROM staging.stg_dq_result d
+                             WHERE d.run_id = current_setting('staging.run_id') AND d.stage = 'schools'
+                               AND d.check_name = 'source_rows'
+                               AND d.observed_value = (SELECT count(*) FROM fin_rows WHERE target = 'stg_school'))
+                THEN 0 ELSE 1 END, NULL
     UNION ALL SELECT 'unexplained_rows', 'run', (SELECT count(*) FROM fin_rows WHERE outcome = 'missing'), NULL
     UNION ALL SELECT 'count_' || target || '_' || outcome, 'info', count(*), NULL FROM fin_rows GROUP BY target, outcome
 ) c(check_name, severity, n, observed)
@@ -68,14 +75,17 @@ WHERE NOT (SELECT skip FROM fin_skip);
 -- @@ load ---------------------------------------------------------------------------------------
 -- (runs only if no `run` check above failed)
 
-INSERT INTO staging.stg_load_log AS t (source, run_id, sample, loaded_at, row_counts)
+INSERT INTO staging.stg_load_log AS t (source, run_id, sample, loaded_at, landed_rows, copied_rows, row_counts)
 SELECT 'ofsted', current_setting('staging.run_id'),
        coalesce((SELECT bool_or(sample) FROM raw.ofsted_schools WHERE run_id = current_setting('staging.run_id')), FALSE),
-       now(), (SELECT jsonb_object_agg(target, outcomes) FROM (
+       now(), staging.landed_rows(),
+       (SELECT count(*) FROM raw.ofsted_schools WHERE run_id = current_setting('staging.run_id')),
+       (SELECT jsonb_object_agg(target, outcomes) FROM (
                    SELECT target, jsonb_object_agg(outcome, n) AS outcomes
                    FROM (SELECT target, outcome, count(*) AS n FROM fin_rows GROUP BY 1, 2) x GROUP BY target) y)
 WHERE NOT (SELECT skip FROM fin_skip)
 ON CONFLICT (source, run_id) DO UPDATE SET
-    sample = EXCLUDED.sample, loaded_at = EXCLUDED.loaded_at, row_counts = EXCLUDED.row_counts;
+    sample = EXCLUDED.sample, loaded_at = EXCLUDED.loaded_at, landed_rows = EXCLUDED.landed_rows,
+    copied_rows = EXCLUDED.copied_rows, row_counts = EXCLUDED.row_counts;
 
 DELETE FROM raw.ofsted_schools WHERE run_id = current_setting('staging.run_id');

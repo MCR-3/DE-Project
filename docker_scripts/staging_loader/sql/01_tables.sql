@@ -261,11 +261,18 @@ CREATE TABLE IF NOT EXISTS staging.stg_inspection_measure (
 CREATE TABLE IF NOT EXISTS staging.stg_load_log (
     source      VARCHAR(10) NOT NULL,                    -- fsa / ofsted / postcodes
     run_id      TEXT        NOT NULL,
-    sample      BOOLEAN     NOT NULL,                    -- the latest full run of a source = latest row with sample false
+    sample      BOOLEAN     NOT NULL,                    -- TRUE for a landing sample run (a few authorities)
     loaded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),      -- written last (finalize step): a run without a row is not staged yet
     row_counts  JSONB,                                   -- source / loaded / quarantined / newer counts of the finalize step
     PRIMARY KEY (source, run_id)
 );
+-- How much of the run staging copied (STAGING_SAMPLE_PERCENT), counted, never taken from the percentage.
+-- `sample` is about what was landed, `complete` about what was copied: the state of a source is its latest
+-- run with NOT sample AND complete. NULL counts (logged before these columns, see `init`) = not complete.
+ALTER TABLE staging.stg_load_log ADD COLUMN IF NOT EXISTS landed_rows BIGINT;   -- documents of the main collection in MongoDB
+ALTER TABLE staging.stg_load_log ADD COLUMN IF NOT EXISTS copied_rows BIGINT;   -- its rows in raw.* when the run was finalized
+ALTER TABLE staging.stg_load_log ADD COLUMN IF NOT EXISTS complete BOOLEAN NOT NULL
+    GENERATED ALWAYS AS (coalesce(copied_rows = landed_rows, FALSE)) STORED;
 
 CREATE TABLE IF NOT EXISTS staging.stg_dq_result (
     run_id          TEXT        NOT NULL,

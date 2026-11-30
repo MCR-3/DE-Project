@@ -6,7 +6,7 @@
 --   loaded       written by this run
 --   quarantined  left out by a row-level check of this run (stg_quarantine)
 --   newer        the table holds another run's version that is as recent or more recent (an older run
---                staged again, or a later run of the same release / fetch day, which the `>=` load rule lets win)
+--                staged again, or another run of the same fetch day)
 --   excluded     left out on purpose (the business type -1 "All", an API filter value)
 --   missing      none of the above: the run is not finalized
 -- The raw rows are deleted only once every record is explained; MongoDB keeps the landed documents.
@@ -103,6 +103,13 @@ FROM s CROSS JOIN LATERAL (
            + (NOT staging.stage_passed(current_setting('staging.run_id'), 'fsa_measures'))::INT
     UNION ALL SELECT 'source_present', 'run',
            CASE WHEN EXISTS (SELECT 1 FROM fin_rows WHERE target = 'stg_food_establishment') THEN 0 ELSE 1 END, NULL
+    -- run-level: raw still has the rows `establishments` staged (if copy-raw added some since, run the steps again)
+    UNION ALL SELECT 'rows_changed', 'run',
+           CASE WHEN EXISTS (SELECT 1 FROM staging.stg_dq_result d
+                             WHERE d.run_id = current_setting('staging.run_id') AND d.stage = 'establishments'
+                               AND d.check_name = 'source_rows'
+                               AND d.observed_value = (SELECT count(*) FROM fin_rows WHERE target = 'stg_food_establishment'))
+                THEN 0 ELSE 1 END, NULL
     -- run-level: every source record is explained
     UNION ALL SELECT 'unexplained_rows', 'run', (SELECT count(*) FROM fin_rows WHERE outcome = 'missing'), NULL
     -- info: target x outcome (the reconciliation table of the report)
@@ -113,15 +120,18 @@ WHERE NOT (SELECT skip FROM fin_skip);
 -- @@ load ---------------------------------------------------------------------------------------
 -- (runs only if no `run` check above failed)
 
-INSERT INTO staging.stg_load_log AS t (source, run_id, sample, loaded_at, row_counts)
+INSERT INTO staging.stg_load_log AS t (source, run_id, sample, loaded_at, landed_rows, copied_rows, row_counts)
 SELECT 'fsa', current_setting('staging.run_id'),
        coalesce((SELECT bool_or(sample) FROM raw.fsa_establishments WHERE run_id = current_setting('staging.run_id')), FALSE),
-       now(), (SELECT jsonb_object_agg(target, outcomes) FROM (
+       now(), staging.landed_rows(),
+       (SELECT count(*) FROM raw.fsa_establishments WHERE run_id = current_setting('staging.run_id')),
+       (SELECT jsonb_object_agg(target, outcomes) FROM (
                    SELECT target, jsonb_object_agg(outcome, n) AS outcomes
                    FROM (SELECT target, outcome, count(*) AS n FROM fin_rows GROUP BY 1, 2) x GROUP BY target) y)
 WHERE NOT (SELECT skip FROM fin_skip)
 ON CONFLICT (source, run_id) DO UPDATE SET
-    sample = EXCLUDED.sample, loaded_at = EXCLUDED.loaded_at, row_counts = EXCLUDED.row_counts;
+    sample = EXCLUDED.sample, loaded_at = EXCLUDED.loaded_at, landed_rows = EXCLUDED.landed_rows,
+    copied_rows = EXCLUDED.copied_rows, row_counts = EXCLUDED.row_counts;
 
 -- 6-5 the run is staged and checked: its raw copy is no longer needed (MongoDB keeps the documents)
 DELETE FROM raw.fsa_establishments    WHERE run_id = current_setting('staging.run_id');
