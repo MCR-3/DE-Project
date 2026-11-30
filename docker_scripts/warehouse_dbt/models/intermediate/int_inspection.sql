@@ -4,7 +4,7 @@ WITH completed_runs AS (
 
     SELECT source, run_id
     FROM {{ source('staging', 'stg_load_log') }}
-    WHERE (NOT sample OR {{ var('include_sample', false) }})
+    WHERE ((NOT sample AND complete) OR {{ var('include_sample', false) }})
 
 ),
 
