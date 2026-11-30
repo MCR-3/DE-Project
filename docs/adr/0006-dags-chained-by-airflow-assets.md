@@ -12,5 +12,5 @@ The pipeline is four DAGs: `fsa_landing` (weekly) and `ofsted_landing` (monthly)
 
 - The two landing DAGs still do not wait for each other (ADR 0001): either Asset starts `staging_load`, whose steps for the other source find nothing pending and return at once.
 - Sample landing runs no longer start anything; staging and the warehouse are run by hand for them (`fsa_run` / `ofsted_run`, `include_sample`).
-- All four DAGs must be un-paused for the chain to run on its own.
+- All four DAGs must be un-paused for the chain to run on its own. An Asset event does not start a paused DAG, not even once it is un-paused: trigger it by hand.
 - An Asset is only updated by a successful load, but `staging_load` takes every pending run, whichever source started it. Runs that are not loaded in full are left out by their missing marker (ADR 0007).
