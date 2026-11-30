@@ -56,7 +56,10 @@ FSA_RUN = "{{ params.fsa_run or '' }}"
 # and less memory, `init` (the first task) fails (docs/staging/memory.md). After a change in .env, run
 # `docker compose up -d`. At 100, the run also restages the runs copied in part before. Below 100, copy-raw
 # fails once its source has a complete run, and warehouse_load only builds the test warehouse (include_sample).
-STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT", "")
+DEFAULT_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT", "")
+STAGING_SAMPLE_PERCENT = (
+    f"{{{{ params.sample_percent if params.sample_percent is not none else {DEFAULT_SAMPLE_PERCENT!r} }}}}"
+)
 OFSTED_RUN = "{{ params.ofsted_run or '' }}"
 
 with DAG(
