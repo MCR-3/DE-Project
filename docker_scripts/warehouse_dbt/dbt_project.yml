@@ -6,6 +6,9 @@ profile: 'warehouse'
 
 model-paths: ["models"]
 
+# include_sample must not write to the real warehouse (macros/check_warehouse_path.sql)
+on-run-start: "{{ check_warehouse_path() }}"
+
 # Layers, one folder each, built in this order by the warehouse_load DAG (one task per layer):
 #   models/intermediate  int_*  staging rows of the runs to read (views on the attached project-db)
 #   snapshots/           institution_snapshot (SCD2 history of int_institution)
