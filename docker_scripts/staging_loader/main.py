@@ -7,10 +7,11 @@ Sub-commands:
     init        Create the `raw` and `staging` schemas, their tables and the cleaning functions
                 (sql/0*.sql, all idempotent) and reload the seeds (seeds/*.csv). Safe to run again.
     copy-raw    Copy the documents of the runs to stage from MongoDB to raw.* (JSONB), streamed in
-                batches. Without --run-id: every full run (`sample: false`) of the source that is not
-                in staging.stg_load_log yet, or whose restage is in progress, oldest first; with
-                STAGING_SAMPLE_PERCENT=100 also every run logged as incomplete (copied only in part).
-                With --run-id: that run only, sample or not (for tests). Copying only adds missing rows
+                batches. Only runs that mongo_loader marked as loaded (`loaded_runs` collection) are
+                read. Without --run-id: every full run (`sample: false`) of the source that is not in staging.stg_load_log yet, or
+                whose restage is in progress, oldest first; at 100 % also every run logged as
+                incomplete (copied only in part). With --run-id: that run only, sample or not (for
+                tests). Copying only adds missing rows
                 (primary key (run_id, source_key)): a lower percentage never removes any. Fails if a
                 full run would stay partial while its source already has a complete one.
     stage       Run one staging step (an SQL file of sql/) on the runs to stage: the given run, or the
@@ -51,6 +52,7 @@ EXIT_BAD_CONFIG = 2
 
 BATCH_SIZE = 1000
 SAMPLE_PERCENT = float(os.environ.get("STAGING_SAMPLE_PERCENT", "5"))
+LOADED_RUNS = "loaded_runs"  # written by mongo_loader once a run is loaded in full
 SAMPLE_COLLECTIONS = {"raw_fsa_establishments", "raw_ofsted_schools"}
 
 HERE = Path(__file__).resolve().parent
@@ -199,19 +201,19 @@ def fill_row_totals(cur, db):
 # ----------------------------------------------------------------------------------------- copy-raw
 
 def pending_runs(pg, db, source, restage=False):
-    """Full runs of the source in MongoDB that staging has not finished yet, oldest first.
+    """Full runs of the source loaded in MongoDB that staging has not finished yet, oldest first.
 
     A run logged as incomplete is pending while it has raw rows (its restage is in progress), or always
     with `restage`. Only copy-raw uses `restage`: the other steps follow what was copied, so changing the
     percentage between two steps never drops a run.
     """
-    landed = db[SOURCES[source][0]].distinct("run_id", {"sample": False})
+    loaded = [marker["run_id"] for marker in db[LOADED_RUNS].find({"source": source, "sample": False})]
     with pg.cursor() as cur:
         cur.execute("SELECT l.run_id FROM staging.stg_load_log l WHERE l.source = %s AND (l.complete OR NOT "
                     f"(%s OR EXISTS (SELECT 1 FROM {raw_table(SOURCES[source][0])} r WHERE r.run_id = l.run_id)))",
                     (source, restage))
         staged = {row[0] for row in cur.fetchall()}
-    return sorted(r for r in landed if r not in staged)
+    return sorted(r for r in loaded if r not in staged)
 
 
 def copy_collection(pg, db, source, collection, run_id):
@@ -254,6 +256,9 @@ def copy_collection(pg, db, source, collection, run_id):
 
 def run_copy_raw(pg, db, source, run_id=None):
     restage = SAMPLE_PERCENT >= 100 and SOURCES[source][0] in SAMPLE_COLLECTIONS
+    if run_id and not db[LOADED_RUNS].find_one({"_id": f"{source}:{run_id}"}):
+        raise ValueError(f"{source} run {run_id} is not loaded in full in MongoDB (no marker in {LOADED_RUNS}): "
+                         f"run mongo_loader on its folder")
     runs = [run_id] if run_id else pending_runs(pg, db, source, restage)
     if not runs:
         log.info("%s: no pending full run to copy", source)
