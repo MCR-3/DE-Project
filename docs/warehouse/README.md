@@ -25,8 +25,8 @@ docker_scripts/warehouse_dbt/
 
 **Runs read.** `int_*` read only **complete full runs** recorded in `staging.stg_load_log` (`NOT sample AND
 complete`), unless the dbt var `include_sample` is true: then they also read sample runs and partial runs (cut
-by `STAGING_SAMPLE_PERCENT`). The current state of each source is its **latest complete full run** (highest
-`run_id`, as in the warehouse contract): an institution last seen in an older run is `Closed` and has no
+by `STAGING_SAMPLE_PERCENT`). The current state of each source is its **latest complete full run** (for
+Ofsted, the latest release, then the highest `run_id`; for the FSA, the highest `run_id`): an institution last seen in an older run is `Closed` and has no
 current row. With `include_sample`, a source that has no complete full run uses the sample or partial run
 staged last (`loaded_at`); it never replaces a complete one.
 
@@ -75,7 +75,7 @@ so sort in the notebook.
 | `gold.mart_q1` | Top local authorities by combined school + food hygiene score | one row per authority with both scores; `local_authority_code` | `rank`, `local_authority_code`, `local_authority_name`, `school_score`, `hygiene_score` (`rating * 20`), `combined_score`, `hygiene_violation_rate` (% of rated venues scored 0-2). Top 5 = `rank <= 5` |
 | `gold.mart_q2` | Educational food deserts | one row per authority with FSA venues, schools scored >= 75 and no venue rated 4-5; `local_authority_code` | `local_authority_code`, `local_authority_name`, `highly_rated_schools` |
 | `gold.mart_q3` | % of failing venues in the same postcode as an Inadequate school | one row | `failing_venues` (rating 0-2, full postcode), `failing_venues_with_inadequate_school`, `pct_failing_venues_with_inadequate_school` |
-| `gold.mart_q4` | Longest average time since the latest inspection | one row per authority with schools and rated venues; `local_authority_code` | `local_authority_code`, `local_authority_name`, `avg_school_inspection_age_days`, `avg_food_inspection_age_days`, `inspection_gap` (vs the median across authorities) |
+| `gold.mart_q4` | Longest average time since the latest inspection | one row per authority with schools and venues rated 0-5; `local_authority_code` | `local_authority_code`, `local_authority_name`, `avg_school_inspection_age_days`, `avg_food_inspection_age_days`, `inspection_gap` (vs the median across authorities) |
 | `gold.mart_q5` (table) | Density of awaiting-inspection venues within 1 mile of Requires-improvement schools | one row per region; `region` | `region`, `schools`, `awaiting_venues_nearby`, `awaiting_per_school` |
 
 Definitions shared by the marts:
@@ -89,7 +89,13 @@ Definitions shared by the marts:
 - Only current institutions count (`is_current`: latest version and still active); closed schools and
   businesses are left out.
 - **Q4 reference date**: the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`). School ages
-  use the latest inspection of any type; venues awaiting inspection are left out.
+  use the latest inspection of any type. Food ages use only the venues rated 0-5 with a real date: venues
+  awaiting inspection and exempt ones are dated by their first fetch (they would count as just inspected), and
+  `1900-01-01` is a placeholder (venues awaiting publication, and one venue rated 4, which the other marts
+  based on ratings keep).
+- **Schools without a score**: 14,766 of the 21,926 active schools have a graded inspection. The others
+  (mostly ungraded inspections only) are left out of Q1, Q2, Q3 and Q5. Some authorities have very few scored
+  schools: City of London, first in Q1, has one.
 - **Data-gap conditions** (so a lack of data is not read as a result): Q2 keeps only authorities with FSA
   venues; Q3 only failing venues with a full postcode; Q5 only schools with coordinates, a region and an
   authority with FSA venues.
@@ -131,6 +137,30 @@ docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm \
 
 ## Test status (2026-11-30)
 
+**Full FSA and Ofsted runs, in Airflow.** `warehouse_load` first started on its own, through the
+`project_staging` Asset, after a `staging_load` at 100 %. It was then triggered by hand after the Q4 and Ofsted
+release order changes. The four tasks succeeded both times (4 + 2 + 30 + 24 checks passed, including the
+start check of each task; a single `dbt build` passes 57). Rows:
+
+| `dim_institution` | `fact_inspection_measure` | `mart_q1` | `mart_q2` | `mart_q3` | `mart_q4` | `mart_q5` | `v_school_latest` | `v_venue_latest` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 527,684 | 1,934,240 | 296 | 0 | 1 | 296 | 9 | 14,766 | 505,758 |
+
+- **Q2 is empty**, and the data confirms it: each of the 298 authorities with FSA venues has at least one
+  venue rated 4 or 5.
+- **Q3**: 2 of the 13,460 failing venues with a full postcode (0.01 %).
+- **Q4**: leaving out the venues without a rating or a real date changed the category of 12 of the 296
+  authorities, and the average food age by +25 days (from -86 to +154 depending on the authority). The top 5
+  did not change. The other marts did not change.
+- **Rounding in Q1**: DuckDB adds numbers in parallel, so a value exactly between two roundings can change
+  from one read to the next. Over 25 reads, the `school_score` of two authorities (Gateshead and Reading)
+  varied by 0.1; no `combined_score` or `rank` did. With `threads=1`, nothing varied.
+
+An older Ofsted release landed after a newer one was also tested, in disposable containers on reduced data: the
+21,926 current schools stay active, and the school found only in the older release is `Closed`.
+
+### Earlier tests, on sample and synthetic data
+
 `warehouse_load` run with `airflow dags test` and `include_sample` ticked, on the staged test runs
 (Ofsted `gy_test`, a full run; FSA `gy_test` and `gy_s1`, sample runs of the same three authorities, so FSA
 uses `gy_s1`, staged last): the four tasks succeeded (2 + 1 + 29 + 23 dbt nodes passed). Rows:
@@ -144,5 +174,5 @@ it fails without creating the snapshot or the fact table, and `--select path:mod
 with `include_sample` it passes, in a test file only. After the 100 % restage it passes (57 nodes, 2,600 current
 institutions). It also fails while a newer run is partial, unknown or not finalized.
 
-Not tested yet: the DAG started by the `project_staging` Asset inside the full stack, the DAG with the
-partial-run checks, and a full FSA run.
+The points listed as not tested at the time (the DAG started by the Asset, with the partial-run checks, on a
+full FSA run) are covered by the full run above.
