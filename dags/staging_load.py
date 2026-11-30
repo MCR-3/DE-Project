@@ -45,7 +45,8 @@ POSTCODES_DIR = "/data/landing/postcodes"
 # "every pending full run" / "the latest".
 FSA_RUN = "{{ params.fsa_run or '' }}"
 # Share of the FSA establishments and Ofsted schools that copy-raw keeps (deterministic by source key),
-# from .env; 5 by default because a full FSA run did not fit in the memory of smaller machines (memorypb.md).
+# from .env; 5 by default because a full FSA run did not fit in the memory of smaller machines
+# (docs/staging/memory.md).
 # Set STAGING_SAMPLE_PERCENT=100 in .env on a machine that can stage everything, then `docker compose up -d`.
 STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT") or "5"
 OFSTED_RUN = "{{ params.ofsted_run or '' }}"

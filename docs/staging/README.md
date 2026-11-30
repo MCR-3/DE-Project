@@ -11,6 +11,7 @@ Staging turns the landed MongoDB documents (see the landing DAGs) into typed, ch
 | [`warehouse-contract.md`](warehouse-contract.md) | what the warehouse can rely on when it reads `staging.*` |
 | [`data-dictionary-changes.md`](data-dictionary-changes.md) | corrections to section 6 of the Deliverable 1 report |
 | [`dq-results.md`](dq-results.md) | data-quality results (report evidence) |
+| [`memory.md`](memory.md) | why staging copies 5% of the data by default, and what that means for the results |
 | [`../adr/0003`](../adr/0003-schools-matched-to-fsa-districts-by-postcode.md), [`0004`](../adr/0004-staging-quarantines-rows-and-fails-whole-runs.md), [`0005`](../adr/0005-staging-keeps-history-and-tracks-last-seen.md) | the main decisions and why |
 
 ## Layout
@@ -63,7 +64,7 @@ succeeded; that Asset schedules the `warehouse_load` DAG.
   `max_active_runs=1` (an event arriving during a run starts the next one).
 - **Share copied**: `copy-raw` keeps `STAGING_SAMPLE_PERCENT` % of the FSA establishments and Ofsted schools
   (by source key), read from `.env` by the DAG; 5 when unset, because a full FSA run did not fit in smaller
-  machines (`memorypb.md`). Set 100 in `.env` for real results, then `docker compose up -d`.
+  machines ([`memory.md`](memory.md)). Set 100 in `.env` for real results, then `docker compose up -d`.
 - **Params** `fsa_run` / `ofsted_run`: stage that run only (a sample run too); empty = every pending full run.
   The postcode run is the DAG run's own id (`YYYYMMDDTHHMMSS`), looked up for the latest runs (or the given
   ones).
