@@ -52,7 +52,7 @@ against the dbt warehouse (`docker_scripts/warehouse_dbt`, see `docs/warehouse/R
   source record, the reasons, the step and the time), so that it is written in the same transaction as the
   load.
 - Checks are recorded in `staging.stg_dq_result` with a severity: `run` (fails the whole run: empty source,
-  fewer than 90 % of the previous full run's rows, more than 5 % quarantined), `row` (rows quarantined per
+  fewer than 90 % of the previous complete run's rows, more than 5 % quarantined), `row` (rows quarantined per
   reason), `info`. A run is only finalized when every source record is explained (loaded, quarantined,
   superseded by a newer run or excluded on purpose). See ADR 0004.
 - The demo query `v_venue_latest` must pick the rating seen last (`last_seen_run_id`), not the latest date.

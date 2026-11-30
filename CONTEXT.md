@@ -18,6 +18,14 @@ _Avoid_: Complete extract, all
 A run limited to a small, chosen subset of the source (for FSA, a few local authorities), made for testing and never to be read as the state of the whole source.
 _Avoid_: Extract, test extract, subset
 
+**Complete run**:
+A full run whose landed records have all been copied into staging; only complete runs describe the state of a source.
+_Avoid_: Full run (that is about what was landed), finished run
+
+**Partial run**:
+A full run of which staging has copied only a share of the landed records; never to be read as the state of the source.
+_Avoid_: Sample run (that is about what was landed), incomplete landing
+
 **Fetch date**:
 The moment a run received a piece of data from the source.
 _Avoid_: Extract date, scrape date, ingestion date

@@ -60,11 +60,13 @@ succeeded; that Asset schedules the `warehouse_load` DAG.
 - **Schedule**: no clock. It starts when `fsa_landing` loads a full run into MongoDB (task `fsa_landed`,
   skipped for a sample run) or `ofsted_landing` does (`load_into_mongo`), through the Airflow Assets
   `project_landing_fsa` / `project_landing_ofsted` (ADR 0006), plus manual runs. Either Asset is enough; each
-  run stages every full run not finalized yet, and the steps of a source with nothing new return at once.
+  run stages every full run not finalized yet (at 100 %, also those finalized as partial), and the steps of
+  a source with nothing new return at once.
   `max_active_runs=1` (an event arriving during a run starts the next one).
 - **Share copied**: `copy-raw` keeps `STAGING_SAMPLE_PERCENT` % of the FSA establishments and Ofsted schools
   (by source key), read from `.env` by the DAG; 5 when unset, because a full FSA run did not fit in smaller
-  machines ([`memory.md`](memory.md)). Set 100 in `.env` for real results, then `docker compose up -d`.
+  machines ([`memory.md`](memory.md)). Set 100 in `.env` for real results, then `docker compose up -d`. See
+  ["Complete and partial runs"](#complete-and-partial-runs) below.
 - **Params** `fsa_run` / `ofsted_run`: stage that run only (a sample run too); empty = every pending full run.
   The postcode run is the DAG run's own id (`YYYYMMDDTHHMMSS`), looked up for the latest runs (or the given
   ones).
@@ -130,9 +132,61 @@ $L stage --step finalize_postcodes --run-id P
 ```
 
 Without `--run-id`, `copy-raw` and `stage` take every full run (`sample: false`) of the source that is not in
-`staging.stg_load_log` yet, oldest first. Sample runs are only staged when named with `--run-id`. Always pass
+`staging.stg_load_log` yet, plus the partial runs being restaged (see below), oldest first. Sample runs are only staged when named with `--run-id`. Always pass
 `--run-id` to the postcode steps: a postcode run whose lookups were all cached has no document and is never
 listed as pending.
+
+## Complete and partial runs
+
+`sample` says what was **landed** (a sample run has a few authorities only). `complete` says what staging
+**copied**: below `STAGING_SAMPLE_PERCENT=100`, a full run is copied only in part, it is a *partial* run.
+
+- **How it is decided**: each `stage` counts the run's documents in MongoDB (main collection: establishments,
+  schools or postcodes). `finalize_*` writes that number (`landed_rows`) and the rows in `raw.*`
+  (`copied_rows`) to `staging.stg_load_log`; `complete` is a generated column, true only when they are equal.
+  The percentage itself is never used, so changing it between two steps cannot mislabel a run.
+- **Restaging at 100 %**: set `STAGING_SAMPLE_PERCENT=100`, run `docker compose up -d` and trigger
+  `staging_load` with empty params (by hand: the sequence above with `-e STAGING_SAMPLE_PERCENT=100`, and no
+  `--run-id` except for the postcode steps). `copy-raw` takes every incomplete full run still in MongoDB. No
+  manual database edit is needed. All of them are in `raw.*` at once: plan disk space and time for it.
+- **Percentage changed on the way**: `copy-raw` only adds rows, so a lower percentage keeps what was copied.
+  The other steps take a logged run again as long as it has raw rows, whatever the percentage. If rows were
+  added after `establishments` / `schools` ran, `finalize_*` fails (`rows_changed`): run the steps again.
+  Until `finalize_*` succeeds, the run stays logged as partial.
+- **Partial after complete**: once a source has a complete full run, `copy-raw` refuses to leave a full run
+  partial (it copies no establishment or school, exit 1). It would take over some rows of the complete run,
+  which the warehouse could then not read. To test a partial run, use another database. Sample runs are not
+  concerned.
+- **90 % check**: only for a complete copy, compared with the latest earlier complete run that passed the step
+  (it may still be waiting for `finalize_*`). `info_landed_rows` keeps the number of landed rows of each run.
+- **Older run staged again**: on the same day or Ofsted release, and in the reference tables, the values of a
+  newer finalized full run are kept.
+- **Steps on a finalized FSA / Ofsted run**: with no raw rows left, they do nothing and keep its check results.
+- **Runs logged before these columns**: `init` adds up the outcomes in `row_counts` (the rows copied for the
+  last finalize) and counts the run in MongoDB. A run no longer in MongoDB keeps NULL counts: unknown, read as
+  not complete, and it cannot be restaged. If it is the newest run, the warehouse stays blocked until a newer
+  complete run is staged.
+- **Warehouse**: it reads complete full runs only and fails if staging holds partial data
+  (`docs/warehouse/README.md`). On a small machine, the automatic `warehouse_load` fails; trigger it by hand
+  with `include_sample` to build `warehouse_test.duckdb`.
+- **Limit**: complete means that everything **in MongoDB** was copied. A run only partly loaded into MongoDB is
+  not detected, except by the 90 % check (open question 2 below).
+
+### Test status (2026-11-30)
+
+Tested without Airflow, in disposable PostgreSQL 18 and MongoDB 8 containers, on **synthetic** runs (2,000
+establishments, 600 schools, one postcode): a 5 % run (94 and 20 rows), then the same runs restaged at 100 %
+with the percentage set back to 5 after the copy (2,000 and 600 rows); reruns; refused partial copies; two runs
+of the same day; a partial run newer than a complete one; rows added between two steps; the 90 % check; and
+runs logged by the previous version of the loader.
+
+Also tested the same way on a reduced copy of **real** data: the whole Ofsted release, saved postcodes.io
+answers, and four authorities of a landed full FSA run. At 5 % (502 of 10,297 establishments, 1,094 of 21,926
+schools), both runs are logged as partial and the real warehouse is blocked. Restaged at 100 %, both are
+complete and `dbt build` passes; reruns leave the establishments unchanged, and partial copies are refused.
+
+**Not tested**: a full FSA run (memory, time), running the DAGs in Airflow (they only import without error),
+the project's existing databases and warehouse file.
 
 ## Rules every step follows
 
@@ -142,10 +196,10 @@ listed as pending.
      `staging.stg_quarantine` (with the source record and the reasons) in the same transaction as the load.
 - **Check severities** (`stg_dq_result.severity`): `run` fails the step and nothing is loaded (exit 1); `row`
   counts the rows quarantined for one reason; `info` is a number kept for the report.
-- **Run-level failures**: empty source; fewer rows than 90 % of the previous full run that passed (full runs
-  only); more than 5 % of the rows quarantined; a step that needs an earlier step of the same run that did
+- **Run-level failures**: empty source; fewer rows than 90 % of the previous complete run that passed
+  (complete full runs only); more than 5 % of the rows quarantined; a step that needs an earlier step of the same run that did
   not pass; for step 4, a school district missing from `district_la_map.csv` or more than 5 % of schools
-  without `la_code`; for step 6, a source record that is neither loaded, quarantined, superseded by a newer
+  without `la_code`; for step 6, rows added to `raw.*` since the steps ran (FSA and Ofsted), or a source record that is neither loaded, quarantined, superseded by a newer
   run nor excluded on purpose.
 - **Idempotent**: staging the same run twice gives the same result. A run staged again after a newer one
   never overwrites the newer values.

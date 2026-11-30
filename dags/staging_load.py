@@ -47,7 +47,9 @@ FSA_RUN = "{{ params.fsa_run or '' }}"
 # Share of the FSA establishments and Ofsted schools that copy-raw keeps (deterministic by source key),
 # from .env; 5 by default because a full FSA run did not fit in the memory of smaller machines
 # (docs/staging/memory.md).
-# Set STAGING_SAMPLE_PERCENT=100 in .env on a machine that can stage everything, then `docker compose up -d`.
+# Set STAGING_SAMPLE_PERCENT=100 in .env on a machine that can stage everything, then `docker compose up -d`:
+# the next run also restages the runs copied in part before. Below 100, copy-raw fails once its source has
+# a complete run, and warehouse_load only builds the test warehouse (include_sample).
 STAGING_SAMPLE_PERCENT = os.environ.get("STAGING_SAMPLE_PERCENT") or "5"
 OFSTED_RUN = "{{ params.ofsted_run or '' }}"
 
@@ -63,9 +65,9 @@ with DAG(
     params={
         # "null" in the type makes the field optional in the trigger form (an empty field is sent as None)
         "fsa_run": Param(None, type=["null", "string"], title="FSA run",
-                         description="Stage this FSA run only (a sample run too). Empty: every full run not staged yet."),
+                         description="Stage this FSA run only (a sample run too). Empty: every full run not staged (in full) yet."),
         "ofsted_run": Param(None, type=["null", "string"], title="Ofsted run",
-                            description="Stage this Ofsted run only. Empty: every full run not staged yet."),
+                            description="Stage this Ofsted run only. Empty: every full run not staged (in full) yet."),
     },
     tags=["staging"],
 ):

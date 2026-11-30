@@ -156,8 +156,8 @@ The DAGs read the network the launched containers join from the `DOCKER_NETWORK`
 
 DAGs are created paused. In the UI, un-pause the four DAGs: `fsa_landing`, `ofsted_landing`, `staging_load` and `warehouse_load`. The landing DAGs run on their schedule, or trigger them by hand; when a full run is loaded, `staging_load` then `warehouse_load` start on their own.
 
-- **For a test**, trigger `fsa_landing` with `sample` ticked. A sample run does not start the rest of the chain: trigger `staging_load` with its run id in `fsa_run`, then, once that has succeeded, trigger `warehouse_load` with `include_sample` ticked to build the separate `warehouse_test.duckdb`. `warehouse_load` also starts on its own after `staging_load`, but that run leaves the sample out.
-- **For real results**, first set `STAGING_SAMPLE_PERCENT=100` in `.env` and run `docker compose up -d`. By default, staging copies only 5% of the FSA establishments and Ofsted schools, and a run staged that way is not staged again later: see [`docs/staging/memory.md`](docs/staging/memory.md).
+- **For a test**, trigger `fsa_landing` with `sample` ticked. A sample run does not start the rest of the chain: trigger `staging_load` with its run id in `fsa_run`, then, once that has succeeded, trigger `warehouse_load` with `include_sample` ticked to build the separate `warehouse_test.duckdb`. `warehouse_load` also starts on its own after `staging_load`, but that run leaves the sample out, and fails if staging holds partial data. **Do not stage a sample run in the database used for the real results**: staged after a complete run, it can hide rows from the warehouse, and no check detects it.
+- **For real results**, first set `STAGING_SAMPLE_PERCENT=100` in `.env` and run `docker compose up -d`. By default, staging copies only 5% of the FSA establishments and Ofsted schools: such a run is logged as partial, and `warehouse_load` fails instead of building the real warehouse from it. At 100, `staging_load` with empty params also restages the partial runs still in MongoDB. See [complete and partial runs](docs/staging/README.md#complete-and-partial-runs) and [`docs/staging/memory.md`](docs/staging/memory.md).
 
 ### Landing DAGs: FSA and Ofsted scraping into MongoDB
 
@@ -307,7 +307,7 @@ The data warehouse is implemented in DuckDB using dbt. It reads the PostgreSQL s
 - Normalised inspection scores on a 0–100 scale.
 - Three analytical helper views.
 - The five business questions as dbt models, `gold.mart_q1` to `gold.mart_q5` (folder `models/marts`).
-- Data quality tests on every layer (55 dbt nodes in all).
+- Data quality tests on every layer (56 dbt nodes in all, plus a check at the start of each run).
 
 ### Running the warehouse
 
@@ -328,7 +328,8 @@ The default warehouse database is stored at `data/warehouse/warehouse.duckdb`.
 `project-db` connection). It has no clock: `staging_load` ends with a `staging_done` task that updates the
 Airflow Asset `project_staging` when every `finalize_*` step succeeded, and that Asset starts
 `warehouse_load` (Assets view in the UI: `staging_load` → `project_staging` → `warehouse_load`). It can also
-be triggered by hand. Param `include_sample` (unticked by default) also keeps sample runs and then writes
+be triggered by hand. It fails if staging holds partial data (`STAGING_SAMPLE_PERCENT` below 100, see
+`docs/warehouse/README.md`). Param `include_sample` (unticked by default) also keeps sample and partial runs and writes
 `data/warehouse/warehouse_test.duckdb` instead, so test data never reaches the real warehouse. A failed
 model or data test fails its task. Build the `warehouse-dbt` image first.
 

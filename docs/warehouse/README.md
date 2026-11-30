@@ -23,11 +23,27 @@ docker_scripts/warehouse_dbt/
   tests/                                                   singular tests on the fact table
 ```
 
-**Runs read.** `int_*` read only runs recorded in `staging.stg_load_log` (fully staged), full runs only unless
-the dbt var `include_sample` is true. The current state of each source is its **latest full run** (highest
+**Runs read.** `int_*` read only **complete full runs** recorded in `staging.stg_load_log` (`NOT sample AND
+complete`), unless the dbt var `include_sample` is true: then they also read sample runs and partial runs (cut
+by `STAGING_SAMPLE_PERCENT`). The current state of each source is its **latest complete full run** (highest
 `run_id`, as in the warehouse contract): an institution last seen in an older run is `Closed` and has no
-current row. With `include_sample`, a source that has no full run at all uses the sample run staged last
-(`loaded_at`); a sample run never replaces a full one.
+current row. With `include_sample`, a source that has no complete full run uses the sample or partial run
+staged last (`loaded_at`); it never replaces a complete one.
+
+**Partial data stops the build.** The test `only_complete_runs` runs right after `int_institution` and lists
+the runs that must not be read (partial, unknown or not finalized) but hold rows of `stg_school` /
+`stg_food_establishment`, when they are newer than the latest complete run or when there is none. It fails the
+`dbt_intermediate` task, so the DAG never reaches the snapshot or the gold tables. Restage with
+`STAGING_SAMPLE_PERCENT=100` (see [`docs/staging/README.md`](../staging/README.md#complete-and-partial-runs)),
+or build the test warehouse. It does not detect a finalized sample run that replaced rows of a complete one.
+
+**`include_sample` never writes to `warehouse.duckdb`.** An `on-run-start` check
+(`macros/check_warehouse_path.sql`) refuses that file name; set `WAREHOUSE_PATH` to a test file.
+
+**Warehouse files built before these checks (2026-11-30)** may come from partial data. The snapshot keeps what
+it has seen, and restaging does not necessarily correct it: an institution seen only in an old run that can
+no longer be restaged may stay current. Rebuilding from an empty file fixes this but loses the SCD2 history,
+so decide it as a team; keep a copy of the old file.
 
 ## In Airflow: the `warehouse_load` DAG
 
@@ -42,7 +58,7 @@ snapshot is idempotent).
 
 - **Schedule**: no clock. It starts when `staging_load` succeeds (its last task updates the Airflow Asset
   `project_staging`, ADR 0006), and can be triggered by hand.
-- **Param `include_sample`** (unticked by default): also keep sample runs, and write
+- **Param `include_sample`** (unticked by default): also keep sample and partial runs, and write
   `data/warehouse/warehouse_test.duckdb` instead of `warehouse.duckdb`, so test data never reaches the real
   warehouse.
 - Credentials come from the `project-db` connection. Build the `warehouse-dbt` image first
@@ -103,7 +119,7 @@ docker compose up -d project-db
 docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml build warehouse-dbt
 # whole project (all layers, real warehouse)
 docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm warehouse-dbt
-# one layer, sample runs included, separate file
+# one layer, sample and partial runs included, separate file
 docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm \
   -e WAREHOUSE_PATH=/data/warehouse/warehouse_test.duckdb warehouse-dbt \
   build --profiles-dir /app --select path:models/marts --vars '{include_sample: true}'
@@ -123,4 +139,10 @@ uses `gy_s1`, staged last): the four tasks succeeded (2 + 1 + 29 + 23 dbt nodes 
 | --- | --- | --- | --- | --- | --- | --- |
 | 3 | 0 | 1 | 3 | 2 | 14,766 | 9,682 |
 
-Not tested yet: the DAG started by the `project_staging` Asset inside the full stack, and a full FSA run.
+Partial-run checks (2026-11-30): `dbt build` run by hand on synthetic data in disposable containers. On 5 % runs
+it fails without creating the snapshot or the fact table, and `--select path:models/intermediate` fails too;
+with `include_sample` it passes, in a test file only. After the 100 % restage it passes (57 nodes, 2,600 current
+institutions). It also fails while a newer run is partial, unknown or not finalized.
+
+Not tested yet: the DAG started by the `project_staging` Asset inside the full stack, the DAG with the
+partial-run checks, and a full FSA run.

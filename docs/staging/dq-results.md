@@ -56,6 +56,6 @@ deleted.
 ## Failure handling (tested)
 
 Each of these left the run unloaded, unlogged and its raw rows in place, with the failed check recorded:
-fewer than 90 % of the previous full run's rows, more than 5 % of rows quarantined (a date format change),
+fewer than 90 % of the previous complete run's rows, more than 5 % of rows quarantined (a date format change),
 an earlier step not run, a district missing from the seed, and a source record not explained at
 reconciliation.

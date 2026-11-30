@@ -10,6 +10,6 @@ The FSA API only exposes the current rating of a business and the Ofsted file on
 
 ## Consequences
 
-- The warehouse detects closures and current ratings from `last_seen_run_id` and the latest full run in `stg_load_log`, never from dates.
+- The warehouse detects closures and current ratings from `last_seen_run_id` and the latest complete full run in `stg_load_log` (`NOT sample AND complete`), never from dates.
 - A not-inspected business has a single not-inspected row (unique key with NULLS NOT DISTINCT), kept as history once it is inspected.
 - Staging a sample run by hand updates `last_seen_*` for only a few authorities: comparisons must always use full runs.

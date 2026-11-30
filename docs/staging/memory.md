@@ -1,7 +1,9 @@
 # Staging memory limit: `STAGING_SAMPLE_PERCENT`
 
-**Status (2026-11-30): not resolved.** By default, staging copies only 5% of the FSA establishments and Ofsted
-schools. MongoDB's cache is now capped, but a full FSA run at 100% has not been confirmed to fit yet.
+**Status (2026-11-30): the memory limit is not resolved.** By default, staging copies only 5% of the FSA
+establishments and Ofsted schools. MongoDB's cache is now capped, but a full FSA run at 100% has not been
+confirmed to fit yet. Partial runs are now tracked, so they can no longer pass for complete ones: see
+["Complete and partial runs"](README.md#complete-and-partial-runs).
 **Results built at less than 100% are not final results.**
 
 ## Why
@@ -13,14 +15,18 @@ containers were killed. As a workaround, `copy-raw` keeps only `STAGING_SAMPLE_P
 
 ## What to know before using the results
 
-1. **A 5% run counts as finished.** `finalize_*` writes it to `staging.stg_load_log` as a full run
-   (`sample: false`) and deletes its `raw.*` rows. Setting the percent to 100 later does **not** stage that
-   run again: its `stg_load_log` rows and the partial staging rows would have to be removed by hand first.
-2. **Nothing records the percent.** Neither `stg_load_log` nor the warehouse shows that a run was cut, so a
-   5% run cannot be told from a complete one.
-
-Still to do: do not log a run staged below 100% as a full run (or record the percent with it), so that it can
-be staged again at 100% and the warehouse can tell the difference.
+1. **A partial run is logged as not complete.** `staging.stg_load_log` has `landed_rows`, `copied_rows` and
+   `complete`, counted from the data and not taken from the percent.
+2. **The real warehouse needs complete runs.** On partial data, `warehouse_load` fails instead of building
+   `warehouse.duckdb`. To test with partial data, run it by hand with `include_sample` (it writes
+   `warehouse_test.duckdb`).
+3. **A partial run cannot follow a complete one.** Below 100%, `copy-raw` fails once its source has a complete
+   run, because the partial run would take over some of its rows.
+4. **Incomplete runs can be staged again.** At 100%, `copy-raw` takes every incomplete full run still in
+   MongoDB, without manual database edits.
+5. **Runs logged before this tracking existed**: `init` fills in their counts if MongoDB still has them.
+   Otherwise they stay "unknown" (not complete) and cannot be staged again. If one is newer than the latest
+   complete run, the warehouse stays blocked until a newer complete run is staged.
 
 ## Where the memory goes
 
@@ -45,7 +51,10 @@ memory use only, not results.
 ## To confirm it
 
 1. Set `STAGING_SAMPLE_PERCENT=100` in `.env`, run `docker compose up -d` (it recreates the containers with
-   the new value) and stage a full FSA run **that is not in `stg_load_log` yet** with `staging_load`.
+   the new value) and stage a full FSA run with `staging_load`. This also restages every incomplete run
+   still in MongoDB, all copied to `raw.*` first. To measure one run only, give its id in `fsa_run` (and one
+   in `ofsted_run`, or the incomplete Ofsted runs are restaged too). If older FSA runs stay incomplete,
+   choose the newest one: otherwise the warehouse stays blocked.
 2. During the run, record the memory every 30 s (PowerShell):
 
    ```powershell
@@ -58,7 +67,8 @@ memory use only, not results.
    docker compose exec project-mongo mongosh -u project -p devpassword --authenticationDatabase admin --quiet --eval 'const c = db.serverStatus().wiredTiger.cache; print((c["bytes currently in the cache"]/2**30).toFixed(2), "of", (c["maximum bytes configured"]/2**30).toFixed(2), "GB")'
    ```
 
-If the run fits, change the default back to 100 and deal with the runs already staged at 5% (point 1 above).
+If the run fits, the team can agree to change the default back to 100. The next `staging_load` with empty
+params then restages the runs staged at 5%, if MongoDB still has them.
 If not, `stats.txt` shows which container grows:
 
 - **Airflow**: lower `AIRFLOW__CELERY__WORKER_CONCURRENCY` (16 by default), for example to 4.
