@@ -123,6 +123,7 @@ services:
       - "5433:5432"   # 5432 is already taken by Airflow's own postgres
     volumes:
       - project_pg_data:/var/lib/postgresql
+    restart: always
 
   project-mongo:
     image: mongo:8
@@ -143,6 +144,7 @@ services:
       timeout: 10s
       retries: 5
       start_period: 20s
+    restart: always
 
   project-redis:
     # The Authority queue of the FSA landing runs (see docs/adr/0002), unrelated to Airflow's own
@@ -160,6 +162,7 @@ services:
       timeout: 10s
       retries: 5
       start_period: 5s
+    restart: always
 
   redis:
     # Redis is limited to 7.2-bookworm due to licencing change
