@@ -2,19 +2,15 @@
 # Build every script's image in one command:
 #   docker compose -f docker-compose.scripts.yaml build
 #
-# Run a specific script by hand. Merge with the main compose file so the script joins
-# project-db's network and DB_HOST=project-db resolves:
-#   docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm example-script \
-#     --n-rows 500
-# (add `--output-table example_output` and the DB_* variables to also write to project-db)
+# Run a specific script by hand. Merge with the main compose file so the script joins the project's
+# network and project-db, project-mongo and project-redis resolve (add the script's own variables
+# with -e and its arguments at the end):
+#   docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm --no-deps \
+#     mongo-loader --help
 #
 # The `image:` tag is what a DAG's DockerOperator refers to.
 
 services:
-  example-script:
-    build: ./docker_scripts/example_script
-    image: example-script:latest
-
   fsa-scraper:
     build: ./docker_scripts/fsa_scraper
     image: fsa-scraper:latest
