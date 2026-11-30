@@ -109,7 +109,7 @@ with DAG(
         mount_tmp_dir=False,
         user=os.environ.get("AIRFLOW_UID", "50000"),  # so the files match Airflow's ownership
         mounts=[Mount(source=host_data_dir, target="/data", type="bind")],
-        # empty --fsa-run / --ofsted-run: the latest full run of each source
+        # empty --fsa-run / --ofsted-run: the latest full FSA run and every full Ofsted run (loaded ones)
         command=["--output-dir", POSTCODES_DIR, "--run-id", RUN_ID, "--fsa-run", FSA_RUN, "--ofsted-run", OFSTED_RUN],
         environment={**mongo_env, "SCRAPER_USER_AGENT": os.environ.get("SCRAPER_USER_AGENT", "")},
         private_environment={"MONGO_PASSWORD": mongo_conn.password},
