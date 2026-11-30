@@ -120,7 +120,7 @@ services:
       - POSTGRES_PASSWORD=devpassword
       - POSTGRES_DB=project
     ports:
-      - "5433:5432"   # 5432 is already taken by Airflow's own postgres
+      - "127.0.0.1:5433:5432"   # 127.0.0.1: only reachable from this machine (5432 is often taken by a local postgres)
     volumes:
       - project_pg_data:/var/lib/postgresql
     restart: always
@@ -135,7 +135,7 @@ services:
       - MONGO_INITDB_ROOT_USERNAME=project
       - MONGO_INITDB_ROOT_PASSWORD=devpassword
     ports:
-      - "27018:27017"   # 27017 is often taken by a local mongod; containers use project-mongo:27017
+      - "127.0.0.1:27018:27017"   # 127.0.0.1: only reachable from this machine; 27017 is often taken by a local mongod; containers use project-mongo:27017
     volumes:
       - project_mongo_data:/data/db
     healthcheck:
@@ -153,7 +153,7 @@ services:
     # appendonly: the queue survives a restart of the container or of the host.
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "devpassword"]
     ports:
-      - "6380:6379"   # 6379 is often taken by a local redis; containers use project-redis:6379
+      - "127.0.0.1:6380:6379"   # 127.0.0.1: only reachable from this machine; 6379 is often taken by a local redis; containers use project-redis:6379
     volumes:
       - project_redis_data:/data
     healthcheck:
@@ -182,7 +182,7 @@ services:
     <<: *airflow-common
     command: api-server
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"   # 127.0.0.1: only reachable from this machine
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
       interval: 30s
