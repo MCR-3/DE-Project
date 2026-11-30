@@ -1,4 +1,4 @@
--- Shared cleaning rules (TODO 0-5). They return NULL instead of failing on a value they cannot read,
+-- Shared cleaning rules. They return NULL instead of failing on a value they cannot read,
 -- so the DQ checks can count "raw value present but parsed NULL" and quarantine those records.
 
 -- '' / whitespace -> NULL (FSA empty strings)

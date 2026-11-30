@@ -1,4 +1,4 @@
--- Step 5 (FSA): rows of stg_inspection_measure for the FSA ratings of one FSA run (TODO 5-9 .. 5-12).
+-- Step 5 (FSA): rows of stg_inspection_measure for the FSA ratings of one FSA run.
 -- Run by `stage --step fsa_measures`, after step 3 for the same run.
 -- Same two-transaction rule as the other steps (split at `-- @@ load`).
 --

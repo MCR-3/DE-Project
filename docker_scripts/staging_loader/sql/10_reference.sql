@@ -1,4 +1,4 @@
--- Step 1: reference tables from one FSA run (TODO 1-1 .. 1-8).
+-- Step 1: reference tables from one FSA run.
 -- Run by `stage --step reference`, with the run in current_setting('staging.run_id').
 -- Two transactions, split at the `-- @@ load` line: the checks are committed first (kept even when they
 -- fail); the load runs only if no `run` check failed. All checks here are run-level.

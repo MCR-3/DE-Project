@@ -1,5 +1,5 @@
--- Step 6 (Ofsted): reconcile one Ofsted run, then record it in stg_load_log and delete its raw.* rows
--- (TODO 6-1 .. 6-5). Run by `stage --step finalize_ofsted`, after steps 2 and 5 (ofsted_inspections).
+-- Step 6 (Ofsted): reconcile one Ofsted run, then record it in stg_load_log and delete its raw.* rows.
+-- Run by `stage --step finalize_ofsted`, after steps 2 and 5 (ofsted_inspections).
 -- Same classification as 60_finalize_fsa.sql: loaded / quarantined / newer / missing (`newer` includes a
 -- same-date version written by a later run: two runs of the same release share their published_date).
 

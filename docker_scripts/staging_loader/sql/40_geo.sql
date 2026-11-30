@@ -1,4 +1,4 @@
--- Step 4B: geocoding from one postcode run (TODO 4-7 .. 4-13).
+-- Step 4B: geocoding from one postcode run.
 -- Run by `stage --step geo --run-id <postcode run>`, with the run in current_setting('staging.run_id').
 -- The run's answers are merged into stg_postcode (latest answer per postcode, any run), then EVERY
 -- school and business is matched again from stg_postcode: a run that found everything in the cache

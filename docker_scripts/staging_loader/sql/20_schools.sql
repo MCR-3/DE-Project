@@ -1,4 +1,4 @@
--- Step 2: stg_school from one Ofsted run (TODO 2-1 .. 2-12).
+-- Step 2: stg_school from one Ofsted run.
 -- Run by `stage --step schools`, with the run in current_setting('staging.run_id').
 -- Two transactions, split at the `-- @@ load` line:
 --   checks  every check is written to stg_dq_result and committed, failed or not.

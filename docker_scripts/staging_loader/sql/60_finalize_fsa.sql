@@ -1,5 +1,5 @@
--- Step 6 (FSA): reconcile one FSA run, then record it in stg_load_log and delete its raw.* rows
--- (TODO 6-1 .. 6-5). Run by `stage --step finalize_fsa`, after steps 1, 3 and 5 (fsa_measures).
+-- Step 6 (FSA): reconcile one FSA run, then record it in stg_load_log and delete its raw.* rows.
+-- Run by `stage --step finalize_fsa`, after steps 1, 3 and 5 (fsa_measures).
 -- Same two-transaction rule as the other steps (split at `-- @@ load`).
 --
 -- Every source record is classified for every table it feeds:

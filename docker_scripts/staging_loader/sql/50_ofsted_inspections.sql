@@ -1,5 +1,5 @@
--- Step 5 (Ofsted): stg_ofsted_inspection and its rows of stg_inspection_measure from one Ofsted run
--- (TODO 5-1 .. 5-8, 5-11, 5-12). Run by `stage --step ofsted_inspections`, after step 2 for the same run.
+-- Step 5 (Ofsted): stg_ofsted_inspection and its rows of stg_inspection_measure from one Ofsted run.
+-- Run by `stage --step ofsted_inspections`, after step 2 for the same run.
 -- Same two-transaction rule as the other steps (split at `-- @@ load`).
 --
 -- A school row gives up to three events: latest full inspection (RENEWED_2025, report card labels),

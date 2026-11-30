@@ -1,4 +1,4 @@
--- Step 3: stg_food_establishment and stg_fsa_inspection from one FSA run (TODO 3-1 .. 3-11).
+-- Step 3: stg_food_establishment and stg_fsa_inspection from one FSA run.
 -- Run by `stage --step establishments`, with the run in current_setting('staging.run_id').
 -- Same two-transaction rule as step 2 (split at `-- @@ load`): checks committed first, failed or not;
 -- the load runs only if no `run` check failed, with row-level problems sent to stg_quarantine.

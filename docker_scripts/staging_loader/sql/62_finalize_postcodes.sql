@@ -1,5 +1,5 @@
 -- Step 6 (postcodes): reconcile one postcode run, then record it in stg_load_log and delete its raw.*
--- rows (TODO 6-1 .. 6-5). Run by `stage --step finalize_postcodes --run-id <postcode run>`, after step 4
+-- rows. Run by `stage --step finalize_postcodes --run-id <postcode run>`, after step 4
 -- (geo). A run whose lookups were all cached has no row: it is finalized with zero counts.
 -- Same classification as 60_finalize_fsa.sql: loaded / quarantined / newer / missing.
 
