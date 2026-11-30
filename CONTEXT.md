@@ -1,6 +1,6 @@
 # DE-Project
 
-Collects UK food hygiene ratings (FSA) and school inspection results (Ofsted) so that the hygiene of food premises can be related to schools. Today only the landing zone exists: the sources' data stored as received.
+Collects UK food hygiene ratings (FSA) and school inspection results (Ofsted) so that the hygiene of food premises can be related to schools. The sources' data is stored as received (landing), then typed, checked and matched (staging), then modelled to answer the project's analytical questions (warehouse).
 
 ## Language
 

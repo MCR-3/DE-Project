@@ -2,7 +2,7 @@
 
 Data engineering project running on Apache Airflow 3.3.1 (CeleryExecutor) with Docker Compose.
 
-The `example_*` DAGs and `docker_scripts/example_script` are **examples** and templates to copy from, see [Writing your own script](#writing-your-own-script). The two **landing DAGs** (`fsa_landing` and `ofsted_landing`) are the first real part of the project: they scrape the UK food hygiene ratings (FSA) and the school inspections (Ofsted) and store them, as received, in MongoDB. See [Landing DAGs](#landing-dags-fsa-and-ofsted-scraping-into-mongodb). **Staging** (MongoDB → typed, checked PostgreSQL tables in `project-db`) is implemented and orchestrated by the `staging_load` DAG, see [Staging](#staging). The DuckDB warehouse is implemented using dbt, including data transformations, data quality tests and five analytical queries.
+The two **landing DAGs** (`fsa_landing` and `ofsted_landing`) scrape the UK food hygiene ratings (FSA) and the school inspections (Ofsted), and store them, as received, in MongoDB. See [Landing DAGs](#landing-dags-fsa-and-ofsted-scraping-into-mongodb). **Staging** (MongoDB → typed, checked PostgreSQL tables in `project-db`) is implemented and orchestrated by the `staging_load` DAG, see [Staging](#staging). The DuckDB warehouse is implemented using dbt, including data transformations, data quality tests and five analytical queries.
 
 ## Contents
 
@@ -12,12 +12,11 @@ The `example_*` DAGs and `docker_scripts/example_script` are **examples** and te
   - [2. Initialize Airflow](#2-initialize-airflow)
   - [3. Start the stack](#3-start-the-stack)
   - [4. Configure the project database connection in the Airflow UI](#4-configure-the-project-database-connection-in-the-airflow-ui)
-  - [5. Build the example script image](#5-build-the-example-script-image)
-  - [6. Run a DAG](#6-run-a-dag)
+  - [5. Build the script images](#5-build-the-script-images)
+  - [6. Run the pipeline](#6-run-the-pipeline)
   - [Landing DAGs: FSA and Ofsted scraping into MongoDB](#landing-dags-fsa-and-ofsted-scraping-into-mongodb)
-- [Writing your own script](#writing-your-own-script)
+- [Adding a script](#adding-a-script)
 - [Staging](#staging)
-- [Warehouse setup](#warehouse-setup)
 - [Data Warehouse and Analytical Queries](#data-warehouse-and-analytical-queries)
 
 ## Services
@@ -58,7 +57,7 @@ Then fill in the values:
   ```
 
 - `DOCKER_GID`: group id of `/var/run/docker.sock`, added to the Airflow containers so the worker may start `DockerOperator` containers. On Linux (Docker Engine, including WSL without Docker Desktop) use `stat -c %g /var/run/docker.sock`; without it every `DockerOperator` task fails with `PermissionError(13, 'Permission denied')`. On Docker Desktop leave `0`.
-- `DOCKER_NETWORK`: network joined by the containers that `DockerOperator` launches. Empty by default; see [step 5](#5-build-the-example-script-image).
+- `DOCKER_NETWORK`: network joined by the containers that `DockerOperator` launches. Empty by default; see [step 5](#5-build-the-script-images).
 
 - `HOST_DATA_DIR`: absolute path of this repository's `data/` folder **on the host** (e.g. `C:/Users/me/GitHub/DE-Project/data`). Required by the landing DAGs: containers started through `docker.sock` are created by the host's Docker daemon, so their bind mounts need a host path, not one inside the Airflow containers.
 
@@ -99,7 +98,7 @@ The DAGs read their database credentials from an Airflow connection. There are t
 
 In the UI go to **Admin → Connections → Add Connection** and create the following.
 
-**`project-db`**: project data DB, used by `second_dag_stub` and by the `example_docker_script` DAG
+**`project-db`**: project data DB, used by the `staging_load` and `warehouse_load` DAGs. They do not load in the UI until this connection exists.
 
 | Field | Value |
 | --- | --- |
@@ -115,9 +114,9 @@ Notes:
 
 - Use the **container-side** host and port, because Airflow reaches the databases over the Docker network. `project-db` is also published on `localhost:5433` for connecting from your machine (e.g. `psql -h localhost -p 5433 -U project project`); Airflow's metadata `postgres` is not published.
 - The credentials above are the development values defined in `docker-compose.yaml` (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` of `project-db`). Update them here if you change the compose file.
-- The connection ID must match exactly what the DAGs reference (`Connection.get("project-db")`, `conn_id="project-db"`).
+- The connection ID must match exactly what the DAGs reference (`Connection.get("project-db")`).
 
-**`project-mongo`**: project MongoDB, used by the `load_into_mongo` task of both landing DAGs. They do not load in the UI until this connection exists.
+**`project-mongo`**: project MongoDB, used by the `load_into_mongo` task of both landing DAGs and by `staging_load`. They do not load in the UI until this connection exists.
 
 | Field | Value |
 | --- | --- |
@@ -143,19 +142,22 @@ The credentials are the development values of the `project-mongo` service (`MONG
 
 The password is the development value of the `project-redis` service (`--requirepass` in `docker-compose.yaml`). From your machine: `docker compose exec project-redis redis-cli -a devpassword`.
 
-### 5. Build the example script image
+### 5. Build the script images
 
-The `example_docker_script` DAG launches `docker_scripts/example_script` (and the landing DAGs launch `docker_scripts/fsa_scraper` or `docker_scripts/ofsted_scraper`, then `docker_scripts/mongo_loader`) in its own container through `DockerOperator`, so the images must exist locally. Build every image declared in `docker-compose.scripts.yaml`:
+Every scraping, loading, staging and warehouse step runs a script of `docker_scripts/` in its own container, started by `DockerOperator`, so the images must exist locally. Build every image declared in `docker-compose.scripts.yaml`:
 
 ```bash
 docker compose -f docker-compose.scripts.yaml build
 ```
 
-The DAG reads the network the launched container joins from the `DOCKER_NETWORK` variable in `.env`, which is empty by default. For `project-db` (and `project-mongo` and `project-redis`, for the landing DAGs) to resolve from that container, set it to the Compose network of this project. Find it with `docker network ls` (it is `<folder-name>_default`, e.g. `de-project_default`), then recreate the containers (`docker compose up -d`) so they pick up the change.
+The DAGs read the network the launched containers join from the `DOCKER_NETWORK` variable in `.env`, which is empty by default. For `project-db`, `project-mongo` and `project-redis` to resolve from those containers, set it to the Compose network of this project. Find it with `docker network ls` (it is `<folder-name>_default`, e.g. `de-project_default`), then recreate the containers (`docker compose up -d`) so they pick up the change.
 
-### 6. Run a DAG
+### 6. Run the pipeline
 
-DAGs are created paused. In the UI, un-pause the DAG you want and trigger it (`example_docker_script` accepts an `n_rows` parameter). It runs the example script, which logs a summary of random data and writes it to an `example_output` table in `project-db`.
+DAGs are created paused. In the UI, un-pause the four DAGs: `fsa_landing`, `ofsted_landing`, `staging_load` and `warehouse_load`. The landing DAGs run on their schedule, or trigger them by hand; when a full run is loaded, `staging_load` then `warehouse_load` start on their own.
+
+- **For a test**, trigger `fsa_landing` with `sample` ticked. A sample run does not start the rest of the chain: trigger `staging_load` with its run id in `fsa_run`, then, once that has succeeded, trigger `warehouse_load` with `include_sample` ticked to build the separate `warehouse_test.duckdb`. `warehouse_load` also starts on its own after `staging_load`, but that run leaves the sample out.
+- **For real results**, first set `STAGING_SAMPLE_PERCENT=100` in `.env` and run `docker compose up -d`. By default, staging copies only 5% of the FSA establishments and Ofsted schools, and a run staged that way is not staged again later: see [`docs/staging/memory.md`](docs/staging/memory.md).
 
 ### Landing DAGs: FSA and Ofsted scraping into MongoDB
 
@@ -225,7 +227,7 @@ Every document carries two dates, copied from its file in the manifest (see [CON
 
 The loading is **append-only**: every run adds its documents and never changes the earlier ones, which is how the rating history builds up (the FSA API only exposes the latest rating of each business). A unique index on `(run_id, source_key)` makes a retry safe: documents already loaded for that run are skipped, not duplicated.
 
-Needs `HOST_DATA_DIR` in `.env` (see [step 1](#1-configure-the-env-file)), the `project-mongo` and `project-redis` connections ([step 4](#4-configure-the-project-database-connection-in-the-airflow-ui)), `DOCKER_NETWORK` set to the Compose network so `project-mongo` and `project-redis` resolve, and the `fsa-scraper`, `ofsted-scraper` and `mongo-loader` images built ([step 5](#5-build-the-example-script-image)).
+Needs `HOST_DATA_DIR` in `.env` (see [step 1](#1-configure-the-env-file)), the `project-mongo` and `project-redis` connections ([step 4](#4-configure-the-project-database-connection-in-the-airflow-ui)), `DOCKER_NETWORK` set to the Compose network so `project-mongo` and `project-redis` resolve, and the `fsa-scraper`, `ofsted-scraper` and `mongo-loader` images built ([step 5](#5-build-the-script-images)).
 
 To run the steps by hand, outside of Airflow:
 
@@ -254,38 +256,14 @@ docker compose exec project-mongo mongosh -u project -p devpassword --authentica
 
 A rerun of `prepare` with the same `--run-id` resumes: the authorities already completed in that folder (with the same page size) are not queued again. To watch a run's queue: `docker compose exec project-redis redis-cli -a devpassword lrange fsa:<run>:queue 0 -1` (and `zrange fsa:<run>:leases 0 -1` for the authorities being fetched). Delete the folder (`data/landing/fsa/test/`) for a fresh test.
 
-**Data landed before `fetch_date` and `published_date`.** Earlier runs had a single `extract_date` per dataset instead (the FSA one was in fact the request time). The loader refuses their manifests, and their documents lack the two dates. Those runs were tests (FSA sample runs and one Ofsted run that can be landed again with the `url` parameter), so the landing zone is emptied rather than migrated: delete the `raw_*` collections and the folders under `data/landing/`, then trigger the landing DAGs again.
+## Adding a script
 
-```bash
-docker compose exec project-mongo mongosh -u project -p devpassword --authenticationDatabase admin project --eval '
-db.getCollectionNames().filter(c => c.startsWith("raw_")).forEach(c => print(c, db[c].drop()));'
-docker run --rm --user "$(id -u)" -v "$PWD/data:/data" --entrypoint sh fsa-scraper:latest -c 'rm -rf /data/landing/fsa/* /data/landing/ofsted/*'
-```
+The project's scripts run **outside of Airflow's container**, each in its own image. This keeps their dependencies away from Airflow's, and lets Airflow only schedule and monitor them. To add one, follow a small existing script: `docker_scripts/mongo_loader`, and the `load_into_mongo` task that runs it in `dags/ofsted_landing.py`.
 
-## Writing your own script
-
-`docker_scripts/example_script` is a template for Python scripts that should run **outside of Airflow's container**, in their own image. This keeps their dependencies away from Airflow's, and lets Airflow only schedule and monitor them. The script itself does nothing useful: it generates random data and summarises it. What it shows:
-
-| Concern | Where |
-| --- | --- |
-| Own dependencies, independent from Airflow's | `requirements.txt` and `Dockerfile` |
-| Command-line arguments, filled in by the DAG | `parse_args()` in `main.py`, `command=[...]` in the DAG |
-| Configuration and credentials from environment variables | `get_engine()` in `main.py`, `environment` / `private_environment` in the DAG |
-| Logs shown in the Airflow task log | `logging` in `main.py`, `PYTHONUNBUFFERED` in the `Dockerfile` |
-| Success / failure reported to Airflow through the exit code | `main()` return value in `main.py` |
-| Reaching `project-db` from the container | `DOCKER_NETWORK` in `.env`, see [step 5](#5-build-the-example-script-image) |
-
-To create a new script:
-
-1. Copy `docker_scripts/example_script` to `docker_scripts/<your_script>`, then replace `generate()` / `summarise()` in `main.py` and adjust `requirements.txt`.
-2. Declare it in `docker-compose.scripts.yaml` next to `example-script` (with its own `build:` and `image:`), and build it with `docker compose -f docker-compose.scripts.yaml build`.
-3. Copy `dags/example_docker.py`, then set the `dag_id`, the `image`, the `command` arguments and the `environment` variables.
-
-To run the example script by hand, outside of Airflow (merging the main compose file makes `project-db` resolvable):
-
-```bash
-docker compose -f docker-compose.yaml -f docker-compose.scripts.yaml run --rm example-script --n-rows 500
-```
+1. Create `docker_scripts/<your_script>/` with its `main.py`, its own `requirements.txt` and its `Dockerfile` (with `PYTHONUNBUFFERED=1`, so the logs show up in the Airflow task log).
+2. Read the arguments from the command line, and the configuration and credentials from environment variables. Never hardcode credentials. Exit with 0 (ok), 1 (failure) or 2 (bad configuration): Airflow fails the task on any code other than 0.
+3. Declare it in `docker-compose.scripts.yaml` (with its own `build:` and `image:`), and build it with `docker compose -f docker-compose.scripts.yaml build <service>`. Rebuild it after every change.
+4. Run it from a DAG with a `DockerOperator`: the `image`, the arguments in `command`, the configuration in `environment` and the passwords in `private_environment`, both taken from the Airflow connections. Set `network_mode` to `DOCKER_NETWORK` to reach the project's databases ([step 5](#5-build-the-script-images)), and mount `HOST_DATA_DIR` at `/data` if it needs the project's files.
 
 ## Staging
 
@@ -317,25 +295,6 @@ docker run --rm --network de-project_default -e DB_HOST=project-db -e DB_PORT=54
 # then copy-raw / stage --step ... --run-id R, in the order given in docs/staging/README.md
 ```
 
-## Warehouse setup
-
-The DuckDB warehouse contains five dimension tables and one
-fact table, following the project's star schema.
-
-Build and initialize the warehouse:
-
-```bash
-docker compose -f docker-compose.scripts.yaml build warehouse-setup
-docker compose -f docker-compose.scripts.yaml run --rm warehouse-setup
-```
-
-The database is stored at `data/warehouse/warehouse.duckdb`.
-
-The script creates empty tables and can be run multiple times
-without deleting existing data.
-
-The generated database file is excluded from Git.
-
 ## Data Warehouse and Analytical Queries
 
 The data warehouse is implemented in DuckDB using dbt. It reads the PostgreSQL staging schema and transforms the data into a Gold-layer star schema. **Full description (layers, DAG, marts, reading them from a notebook): [`docs/warehouse/README.md`](docs/warehouse/README.md).**
@@ -348,7 +307,7 @@ The data warehouse is implemented in DuckDB using dbt. It reads the PostgreSQL s
 - Normalised inspection scores on a 0–100 scale.
 - Three analytical helper views.
 - The five business questions as dbt models, `gold.mart_q1` to `gold.mart_q5` (folder `models/marts`).
-- Data quality tests on every layer (52 dbt nodes in all).
+- Data quality tests on every layer (55 dbt nodes in all).
 
 ### Running the warehouse
 
@@ -397,19 +356,7 @@ From a notebook, open the DuckDB file with `read_only=True` and close it when do
 
 ### Validation results
 
-The warehouse was tested using real Ofsted and FSA sample data.
-
-The final dbt build completed successfully: 35 passed, 0 warnings, 0 errors, including all 23 data quality tests.
-
-All five analytical queries executed successfully.
-
-| Query | Sample result |
-|---|---|
-| Q1 – Combined score | Bath and North East Somerset and Leeds: 78.7 |
-| Q2 – Educational food deserts | No matching authorities |
-| Q3 – Failing venues near inadequate schools | 0% |
-| Q4 – Inspection age (days since the latest inspection, vs the median) | added 2026-11-30, see below |
-| Q5 – Geographic density | Yorkshire and the Humber: 0.33 awaiting venues per school |
+The latest test results are in [`docs/warehouse/README.md`](docs/warehouse/README.md#test-status-2026-11-30). They come from sample data, not from a full FSA run.
 
 ### Design decisions and limitations
 
@@ -422,8 +369,7 @@ All five analytical queries executed successfully.
 - Multi-run SCD Type 2 behaviour has not yet been validated using actual institution changes.
 - Public holiday information is not currently populated.
 - Sample results are not representative of England as a whole.
-- Production execution requires complete staging data (`STAGING_SAMPLE_PERCENT=100`). Sample and production warehouse databases should remain separate.
+- Production execution requires complete staging data (`STAGING_SAMPLE_PERCENT=100`, see [`docs/staging/memory.md`](docs/staging/memory.md)). Sample and production warehouse databases should remain separate.
 - Q1-Q5 follow the agreed query definitions (2026-11-30): Q1 scores hygiene as `rating * 20`, adds the Hygiene Violation Rate and keeps every authority with a `rank`; Q4 is the inspection-age question (it replaced the historical-improvement query). The school band is the worst **composite** grade.
 - Q4's reference date is the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`), not a fixed date.
 - Q2, Q3 and Q5 keep data-gap conditions (authorities with FSA data, venues with a full postcode, schools with coordinates and a region), so a lack of data is not read as a result. They are listed with the other differences from the report in [`docs/staging/data-dictionary-changes.md`](docs/staging/data-dictionary-changes.md).
-- The validation table above predates these changes (except Q4's row); the current results are in [`docs/warehouse/README.md`](docs/warehouse/README.md#test-status-2026-11-30).
