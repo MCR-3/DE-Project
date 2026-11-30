@@ -129,14 +129,18 @@ with DAG(
         private_environment={"MONGO_PASSWORD": mongo_conn.password},
     )
 
-    # the postcode run always needs its id: a run found entirely in the cache has no document
-    copy_raw_postcodes = staging("copy_raw_postcodes", "copy-raw", "--source", "postcodes", "--run-id", RUN_ID)
-    geo = staging("geo", "stage", "--step", "geo", "--run-id", RUN_ID)
+    # the postcode run always needs its id: a run found entirely in the cache has no document.
+    # --with-pending: also the postcode runs loaded before and not finalized. The scraper finds their answers
+    # in its cache (MongoDB) and does not fetch them again, so no later run would bring them to staging.
+    copy_raw_postcodes = staging("copy_raw_postcodes", "copy-raw", "--source", "postcodes", "--run-id", RUN_ID,
+                                 "--with-pending")
+    geo = staging("geo", "stage", "--step", "geo", "--run-id", RUN_ID, "--with-pending")
     ofsted_inspections = staging("ofsted_inspections", "stage", "--step", "ofsted_inspections", "--run-id", OFSTED_RUN)
     fsa_measures = staging("fsa_measures", "stage", "--step", "fsa_measures", "--run-id", FSA_RUN)
     finalize_fsa = staging("finalize_fsa", "stage", "--step", "finalize_fsa", "--run-id", FSA_RUN)
     finalize_ofsted = staging("finalize_ofsted", "stage", "--step", "finalize_ofsted", "--run-id", OFSTED_RUN)
-    finalize_postcodes = staging("finalize_postcodes", "stage", "--step", "finalize_postcodes", "--run-id", RUN_ID)
+    finalize_postcodes = staging("finalize_postcodes", "stage", "--step", "finalize_postcodes", "--run-id", RUN_ID,
+                                 "--with-pending")
 
     init >> [copy_raw_fsa, copy_raw_ofsted]
     copy_raw_fsa >> reference >> establishments >> fsa_measures >> finalize_fsa

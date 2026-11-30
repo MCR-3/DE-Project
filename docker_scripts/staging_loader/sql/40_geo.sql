@@ -3,6 +3,8 @@
 -- The run's answers are merged into stg_postcode (latest answer per postcode, any run), then EVERY
 -- school and business is matched again from stg_postcode: a run that found everything in the cache
 -- (no document) still refreshes the matching, e.g. for the schools of a new Ofsted run.
+-- The matching and its checks also use the answers of the other postcode runs waiting in raw.postcodes (an
+-- earlier run that failed): each run still loads its own answers, but alone it could miss most postcodes.
 -- Same two-transaction rule as the other steps (split at `-- @@ load`).
 --
 -- Schools: la_code comes from the district of their postcode, through the seed stg_district_la_map.
@@ -13,10 +15,10 @@
 --                        or its admin_county), match_method 'reverse_geocode'; otherwise no la_code
 -- Businesses: la_code comes from the FSA; only missing coordinates are filled (coord_source 'postcodes_io').
 
--- answers of this run, one row per postcode ---------------------------------------------------------
-DROP TABLE IF EXISTS pc_new, pc_all, school_geo, pc_problem;
-CREATE TEMP TABLE pc_new AS
-SELECT b.source_key AS postcode,
+-- answers of every copied run, one row per run and postcode ----------------------------------------
+DROP TABLE IF EXISTS pc_copied, pc_new, pc_all, school_geo, pc_problem;
+CREATE TEMP TABLE pc_copied AS
+SELECT b.run_id, b.source_key AS postcode,
        CASE WHEN jsonb_typeof(b.payload->'result') = 'object' THEN 'live'
             WHEN (t.payload->'response'->>'status') = '200' THEN 'terminated'
             ELSE 'not_found' END AS status,
@@ -40,21 +42,24 @@ CROSS JOIN LATERAL (
                 ELSE rv.payload->'response'->'result'->0 END AS res,       -- nearest live postcode
            jsonb_typeof(b.payload->'result') <> 'object' AS is_reverse
 ) g
-LEFT JOIN staging.stg_region_map m ON m.source = 'postcodes_io' AND m.source_name = g.res->>'region'
-WHERE b.run_id = current_setting('staging.run_id');
+LEFT JOIN staging.stg_region_map m ON m.source = 'postcodes_io' AND m.source_name = g.res->>'region';
+
+-- answers of this run, the only ones it loads
+CREATE TEMP TABLE pc_new AS
+SELECT * FROM pc_copied WHERE run_id = current_setting('staging.run_id');
 CREATE INDEX ON pc_new (postcode);
 ANALYZE pc_new;
 
--- stg_postcode as it will be after this run (an older run never replaces a newer answer)
+-- stg_postcode as it will be after every copied run (an older run never replaces a newer answer)
 CREATE TEMP TABLE pc_all AS
 SELECT DISTINCT ON (postcode) postcode, status, latitude, longitude, admin_district_code, admin_district_name,
        admin_county_code, admin_county_name, region, reverse_postcode, reverse_distance_m, fetched_at
 FROM (SELECT postcode, status, latitude, longitude, admin_district_code, admin_district_name, admin_county_code,
-             admin_county_name, region, reverse_postcode, reverse_distance_m, fetched_at, 1 AS pri FROM pc_new
+             admin_county_name, region, reverse_postcode, reverse_distance_m, fetched_at, run_id, 1 AS pri FROM pc_copied
       UNION ALL
       SELECT postcode, status, latitude, longitude, admin_district_code, admin_district_name, admin_county_code,
-             admin_county_name, region, reverse_postcode, reverse_distance_m, fetched_at, 2 FROM staging.stg_postcode) u
-ORDER BY postcode, fetched_at DESC, pri;
+             admin_county_name, region, reverse_postcode, reverse_distance_m, fetched_at, run_id, 2 FROM staging.stg_postcode) u
+ORDER BY postcode, fetched_at DESC, pri, run_id DESC;
 CREATE INDEX ON pc_all (postcode);
 ANALYZE pc_all;
 

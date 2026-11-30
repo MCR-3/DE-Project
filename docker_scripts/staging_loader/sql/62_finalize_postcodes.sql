@@ -9,7 +9,7 @@ SELECT 'stg_postcode' AS target, r.source_key,
        CASE WHEN EXISTS (SELECT 1 FROM staging.stg_quarantine q WHERE q.run_id = r.run_id AND q.stage = 'geo'
                          AND q.source_key = r.source_key) THEN 'quarantined'
             WHEN p.run_id = r.run_id THEN 'loaded'
-            WHEN p.fetched_at > r.fetch_date::TIMESTAMPTZ THEN 'newer'
+            WHEN p.fetched_at >= r.fetch_date::TIMESTAMPTZ THEN 'newer'
             ELSE 'missing' END AS outcome
 FROM raw.postcodes r
 LEFT JOIN staging.stg_postcode p ON p.postcode = r.source_key

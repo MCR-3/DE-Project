@@ -8,15 +8,17 @@ Sub-commands:
                 (sql/0*.sql, all idempotent) and reload the seeds (seeds/*.csv). Safe to run again.
     copy-raw    Copy the documents of the runs to stage from MongoDB to raw.* (JSONB), streamed in
                 batches. Only runs that mongo_loader marked as loaded (`loaded_runs` collection) are
-                read. Without --run-id: every full run (`sample: false`) of the source that is not in staging.stg_load_log yet, or
+                read. Without --run-id: every full run (`sample: false`; for postcodes, sample runs too,
+                their answers are as good) of the source that is not in staging.stg_load_log yet, or
                 whose restage is in progress, oldest first; at 100 % also every run logged as
                 incomplete (copied only in part). With --run-id: that run only, sample or not (for
-                tests). Copying only adds missing rows
+                tests); with --with-pending too: that run and every pending one (postcode runs, whose
+                answers the scraper's cache would otherwise never give staging again). Copying only adds missing rows
                 (primary key (run_id, source_key)): a lower percentage never removes any. Fails if a
                 full run would stay partial while its source already has a complete one.
     stage       Run one staging step (an SQL file of sql/) on the runs to stage: the given run, or the
                 full runs not logged yet or being restaged (never chosen from the percentage; the run
-                must be copied first). A finalized FSA / Ofsted run without raw rows is skipped.
+                must be copied first). --run-id with --with-pending: that run and every run in raw.*. A finalized FSA / Ofsted run without raw rows is skipped.
                 Each SQL file has two parts, split at the `-- @@ load` line, run as two transactions: the checks, written to
                 staging.stg_dq_result and committed even when they fail; then, only if no run-level
                 check failed, the load (row-level problems go to staging.stg_quarantine in the same
@@ -124,9 +126,11 @@ def parse_args(argv=None):
     copy = sub.add_parser("copy-raw", help="copy the runs to stage from MongoDB to raw.*")
     copy.add_argument("--source", required=True, choices=sorted(SOURCES))
     copy.add_argument("--run-id", help="copy this run only, sample or not (default: every pending full run)")
+    copy.add_argument("--with-pending", action="store_true", help="with --run-id: copy every pending run too")
     stage = sub.add_parser("stage", help="run one staging step (SQL) on the runs to stage")
     stage.add_argument("--step", required=True, choices=list(STEPS))
     stage.add_argument("--run-id", help="stage this run only, sample or not (default: every pending full run)")
+    stage.add_argument("--with-pending", action="store_true", help="with --run-id: stage every copied run too")
     return parser.parse_args(argv)
 
 
@@ -223,13 +227,15 @@ def fill_release_dates(cur, db):
 # ----------------------------------------------------------------------------------------- copy-raw
 
 def pending_runs(pg, db, source, restage=False):
-    """Full runs of the source loaded in MongoDB that staging has not finished yet, oldest first.
+    """Full runs of the source loaded in MongoDB that staging has not finished yet, oldest first (for
+    postcodes, sample runs too).
 
     A run logged as incomplete is pending while it has raw rows (its restage is in progress), or always
     with `restage`. Only copy-raw uses `restage`: the other steps follow what was copied, so changing the
     percentage between two steps never drops a run.
     """
-    loaded = [marker["run_id"] for marker in db[LOADED_RUNS].find({"source": source, "sample": False})]
+    query = {"source": source} if source == "postcodes" else {"source": source, "sample": False}
+    loaded = [marker["run_id"] for marker in db[LOADED_RUNS].find(query)]
     with pg.cursor() as cur:
         cur.execute("SELECT l.run_id FROM staging.stg_load_log l WHERE l.source = %s AND (l.complete OR NOT "
                     f"(%s OR EXISTS (SELECT 1 FROM {raw_table(SOURCES[source][0])} r WHERE r.run_id = l.run_id)))",
@@ -276,12 +282,14 @@ def copy_collection(pg, db, source, collection, run_id):
     return landed, total, copied
 
 
-def run_copy_raw(pg, db, source, run_id=None):
+def run_copy_raw(pg, db, source, run_id=None, with_pending=False):
     restage = SAMPLE_PERCENT >= 100 and SOURCES[source][0] in SAMPLE_COLLECTIONS
     if run_id and not db[LOADED_RUNS].find_one({"_id": f"{source}:{run_id}"}):
         raise ValueError(f"{source} run {run_id} is not loaded in full in MongoDB (no marker in {LOADED_RUNS}): "
                          f"run mongo_loader on its folder")
-    runs = [run_id] if run_id else pending_runs(pg, db, source, restage)
+    runs = [run_id] if run_id else []
+    if with_pending or not run_id:
+        runs = sorted({*runs, *pending_runs(pg, db, source, restage)})
     if not runs:
         log.info("%s: no pending full run to copy", source)
         return
@@ -313,13 +321,22 @@ def already_finalized(pg, source, run_id):
         return cur.fetchone()[0]
 
 
-def run_stage(pg, db, step, run_id=None):
+def copied_runs(pg, source):
+    """Runs with rows in raw.* (a finalized run has none)."""
+    with pg.cursor() as cur:
+        cur.execute(f"SELECT DISTINCT run_id FROM {raw_table(SOURCES[source][0])}")
+        return {row[0] for row in cur.fetchall()}
+
+
+def run_stage(pg, db, step, run_id=None, with_pending=False):
     source, file_name, tables = STEPS[step]
     parts = LOAD_MARKER.split((SQL_DIR / file_name).read_text(encoding="utf-8"))
     if len(parts) != 2:
         raise ValueError(f"{file_name} must have exactly one '-- @@ load' line")
     checks_sql, load_sql = parts
     runs = [run_id] if run_id else pending_runs(pg, db, source)
+    if run_id and with_pending:
+        runs = sorted({run_id, *copied_runs(pg, source)})
     if not runs:
         log.info("%s: no pending full run to stage", step)
         return
@@ -378,9 +395,9 @@ def main(argv=None):
         if args.command == "init":
             run_init(pg, db)
         elif args.command == "copy-raw":
-            run_copy_raw(pg, db, args.source, args.run_id)
+            run_copy_raw(pg, db, args.source, args.run_id, args.with_pending)
         elif args.command == "stage":
-            run_stage(pg, db, args.step, args.run_id)
+            run_stage(pg, db, args.step, args.run_id, args.with_pending)
     except DQFailed as e:
         log.error("%s", e)
         return EXIT_FAILURE
