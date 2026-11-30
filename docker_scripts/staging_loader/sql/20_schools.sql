@@ -111,6 +111,11 @@ SELECT current_setting('staging.run_id'), 'schools', 'fetch_date_invalid', 'run'
        (SELECT count(*) FROM school_src WHERE seen_date IS NULL), NULL, coalesce(sample, FALSE)
 FROM stats
 UNION ALL
+-- run-level: the release has no date, so it cannot be ordered with the other releases
+SELECT current_setting('staging.run_id'), 'schools', 'published_date_missing', 'run',
+       (SELECT count(*) FROM school_src WHERE published_date IS NULL), NULL, coalesce(sample, FALSE)
+FROM stats
+UNION ALL
 -- info: rows landed in MongoDB; more than source_rows means that the run was copied only in part
 SELECT current_setting('staging.run_id'), 'schools', 'info_landed_rows', 'info',
        staging.landed_rows()::int, NULL, coalesce(sample, FALSE)
@@ -145,11 +150,11 @@ INSERT INTO staging.stg_school AS t
     (urn, laestab, school_name, ofsted_phase, type_of_education, open_date, has_sixth_form,
      postcode, postcode_sector, local_authority_name, region, idaci_quintile, total_pupils,
      statutory_lowest_age, statutory_highest_age, mat_name, report_url, published_date, run_id,
-     last_seen_run_id, last_seen_date, loaded_at)
+     last_seen_run_id, last_seen_date, last_seen_published_date, loaded_at)
 SELECT s.urn, s.laestab, s.school_name, s.ofsted_phase, s.type_of_education, s.open_date, s.has_sixth_form,
        s.postcode, s.postcode_sector, s.local_authority_name, s.region, s.idaci_quintile, s.total_pupils,
        s.statutory_lowest_age, s.statutory_highest_age, s.mat_name, s.report_url, s.published_date,
-       current_setting('staging.run_id'), current_setting('staging.run_id'), s.seen_date, now()
+       current_setting('staging.run_id'), current_setting('staging.run_id'), s.seen_date, s.published_date, now()
 FROM school_src s
 WHERE NOT EXISTS (SELECT 1 FROM school_problem p WHERE p.source_key = s.source_key)
 ON CONFLICT (urn) DO UPDATE SET
@@ -162,6 +167,7 @@ ON CONFLICT (urn) DO UPDATE SET
     mat_name = EXCLUDED.mat_name, report_url = EXCLUDED.report_url, published_date = EXCLUDED.published_date,
     run_id = EXCLUDED.run_id, loaded_at = EXCLUDED.loaded_at,
     last_seen_run_id = EXCLUDED.last_seen_run_id, last_seen_date = EXCLUDED.last_seen_date,
+    last_seen_published_date = EXCLUDED.last_seen_published_date,
     -- a new postcode means the step 4 geocoding is stale
     latitude            = CASE WHEN t.postcode IS DISTINCT FROM EXCLUDED.postcode THEN NULL ELSE t.latitude END,
     longitude           = CASE WHEN t.postcode IS DISTINCT FROM EXCLUDED.postcode THEN NULL ELSE t.longitude END,
@@ -172,15 +178,21 @@ ON CONFLICT (urn) DO UPDATE SET
     admin_county_name   = CASE WHEN t.postcode IS DISTINCT FROM EXCLUDED.postcode THEN NULL ELSE t.admin_county_name END,
     match_method        = CASE WHEN t.postcode IS DISTINCT FROM EXCLUDED.postcode THEN NULL ELSE t.match_method END,
     reverse_distance_m  = CASE WHEN t.postcode IS DISTINCT FROM EXCLUDED.postcode THEN NULL ELSE t.reverse_distance_m END
--- an older run staged again by hand never overwrites a newer one
-WHERE EXCLUDED.last_seen_date > t.last_seen_date
-   OR (EXCLUDED.last_seen_date = t.last_seen_date AND NOT staging.is_newer_full_run('ofsted', t.last_seen_run_id));
+-- an older release never overwrites a newer one, whenever it was fetched; within one release, the run
+-- fetched last wins (an older run staged again by hand never overwrites a newer one)
+WHERE t.last_seen_published_date IS NULL
+   OR (EXCLUDED.last_seen_published_date, EXCLUDED.last_seen_date) > (t.last_seen_published_date, t.last_seen_date)
+   OR ((EXCLUDED.last_seen_published_date, EXCLUDED.last_seen_date) = (t.last_seen_published_date, t.last_seen_date)
+       AND NOT staging.is_newer_full_run('ofsted', t.last_seen_run_id));
 
 -- schools quarantined in this run still appeared in the source: they are not closed
 UPDATE staging.stg_school t
-SET last_seen_run_id = current_setting('staging.run_id'), last_seen_date = s.seen_date
+SET last_seen_run_id = current_setting('staging.run_id'), last_seen_date = s.seen_date,
+    last_seen_published_date = s.published_date
 FROM school_src s
 JOIN school_problem p ON p.source_key = s.source_key
 WHERE s.urn = t.urn AND s.urn_copies = 1
-  AND (s.seen_date > t.last_seen_date
-   OR (s.seen_date = t.last_seen_date AND NOT staging.is_newer_full_run('ofsted', t.last_seen_run_id)));
+  AND (t.last_seen_published_date IS NULL
+   OR (s.published_date, s.seen_date) > (t.last_seen_published_date, t.last_seen_date)
+   OR ((s.published_date, s.seen_date) = (t.last_seen_published_date, t.last_seen_date)
+       AND NOT staging.is_newer_full_run('ofsted', t.last_seen_run_id)));

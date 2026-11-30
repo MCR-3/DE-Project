@@ -153,6 +153,11 @@ CREATE TABLE IF NOT EXISTS staging.stg_school (
 ALTER TABLE staging.stg_school ADD COLUMN IF NOT EXISTS match_method VARCHAR(16)
     CHECK (match_method IN ('postcode', 'reverse_geocode'));
 ALTER TABLE staging.stg_school ADD COLUMN IF NOT EXISTS reverse_distance_m NUMERIC(8,1);
+-- release ("as at" date) of last_seen_run_id. The releases are ordered by this date, not by when they were
+-- fetched: an older release landed later never replaces a newer one.
+ALTER TABLE staging.stg_school ADD COLUMN IF NOT EXISTS last_seen_published_date DATE;
+UPDATE staging.stg_school SET last_seen_published_date = published_date
+WHERE last_seen_published_date IS NULL AND published_date IS NOT NULL;
 
 -- Step 4: the latest postcodes.io answer for every postcode looked up (any postcode run), so the
 -- geocoding survives the deletion of raw.* and a run that found everything in the cache.
@@ -273,6 +278,9 @@ ALTER TABLE staging.stg_load_log ADD COLUMN IF NOT EXISTS landed_rows BIGINT;   
 ALTER TABLE staging.stg_load_log ADD COLUMN IF NOT EXISTS copied_rows BIGINT;   -- its rows in raw.* when the run was finalized
 ALTER TABLE staging.stg_load_log ADD COLUMN IF NOT EXISTS complete BOOLEAN NOT NULL
     GENERATED ALWAYS AS (coalesce(copied_rows = landed_rows, FALSE)) STORED;
+-- Ofsted only: "as at" date of the run's release. The latest Ofsted run is the one with the latest release
+-- (then the highest run_id); the FSA is always fetched live, so its latest run has the highest run_id.
+ALTER TABLE staging.stg_load_log ADD COLUMN IF NOT EXISTS published_date DATE;
 
 CREATE TABLE IF NOT EXISTS staging.stg_dq_result (
     run_id          TEXT        NOT NULL,

@@ -94,6 +94,14 @@ STEPS = {
 }
 
 
+# what to do about a run-level check whose name does not say it
+CHECK_HINTS = {
+    "published_date_missing": "the Ofsted release has no date (none was found in the CSV file name), so it cannot be "
+                              "compared with the other releases. The run stays pending and blocks the next ones: to "
+                              "ignore it, delete its marker from loaded_runs (see docs/staging/README.md)",
+}
+
+
 class DQFailed(Exception):
     """A run-level DQ check failed: the step was not loaded for this run."""
 
@@ -169,6 +177,7 @@ def run_init(pg, db):
             cur.execute(f"SELECT count(*) FROM {table}")
             log.info("seed %s: %d rows in %s", file_name, cur.fetchone()[0], table)
         fill_row_totals(cur, db)
+        fill_release_dates(cur, db)
 
 
 def landed_rows(db, source, run_id):
@@ -196,6 +205,19 @@ def fill_row_totals(cur, db):
                     "WHERE source = %s AND run_id = %s", (landed, copied, source, run_id))
         log.info("%s run %s: logged before the row totals, %d of %d landed rows had been copied",
                  source, run_id, copied, landed)
+
+
+def fill_release_dates(cur, db):
+    """Fill published_date of the Ofsted runs logged before this column existed, from MongoDB."""
+    cur.execute("SELECT run_id FROM staging.stg_load_log WHERE source = 'ofsted' AND published_date IS NULL")
+    for (run_id,) in cur.fetchall():
+        doc = db["raw_ofsted_schools"].find_one({"run_id": run_id}, {"published_date": 1})
+        if not doc or not doc.get("published_date"):
+            log.warning("ofsted run %s: release date unknown, read as older than any dated release", run_id)
+            continue
+        cur.execute("UPDATE staging.stg_load_log SET published_date = %s WHERE source = 'ofsted' AND run_id = %s",
+                    (doc["published_date"][:10], run_id))
+        log.info("ofsted run %s: release of %s", run_id, doc["published_date"][:10])
 
 
 # ----------------------------------------------------------------------------------------- copy-raw
@@ -320,8 +342,9 @@ def run_stage(pg, db, step, run_id=None):
                          "" if observed is None else f" observed={observed}")
         failures = [name for name, severity, failed, _ in checks if severity == "run" and failed > 0]
         if failures:
+            hints = "".join(f". {name}: {CHECK_HINTS[name]}" for name in failures if name in CHECK_HINTS)
             raise DQFailed(f"{step} run {run}: run-level DQ failed ({', '.join(failures)}), nothing loaded; "
-                           f"see staging.stg_dq_result")
+                           f"see staging.stg_dq_result{hints}")
         with pg, pg.cursor() as cur:  # transaction 2: quarantine + load
             cur.execute(load_sql)
             cur.execute("SELECT count(*) FROM staging.stg_quarantine WHERE run_id = %s AND stage = %s", (run, step))
