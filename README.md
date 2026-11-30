@@ -57,11 +57,11 @@ Then fill in the values:
   ```
 
 - `DOCKER_GID`: group id of `/var/run/docker.sock`, added to the Airflow containers so the worker may start `DockerOperator` containers. On Linux (Docker Engine, including WSL without Docker Desktop) use `stat -c %g /var/run/docker.sock`; without it every `DockerOperator` task fails with `PermissionError(13, 'Permission denied')`. On Docker Desktop leave `0`.
-- `DOCKER_NETWORK`: network joined by the containers that `DockerOperator` launches. Empty by default; see [step 5](#5-build-the-script-images).
+- `DOCKER_NETWORK`: network joined by the containers that `DockerOperator` launches. Empty means `de-project_default`; see [step 5](#5-build-the-script-images).
 
 - `HOST_DATA_DIR`: absolute path of this repository's `data/` folder **on the host** (e.g. `C:/Users/me/GitHub/DE-Project/data`). Required by the landing DAGs: containers started through `docker.sock` are created by the host's Docker daemon, so their bind mounts need a host path, not one inside the Airflow containers.
 
-Optional variables: `SCRAPER_USER_AGENT` is the User-Agent sent by the FSA and Ofsted scrapers (it is polite to give a contact, e.g. `MyScraper/1.0 (you@example.com)`; by default it points at this repository). `_AIRFLOW_WWW_USER_USERNAME` and `_AIRFLOW_WWW_USER_PASSWORD` change the admin account created at init (both default to `airflow`).
+Optional variables: `STAGING_SAMPLE_PERCENT` is the share of the data that staging copies; leave it empty to let staging choose it from the memory of Docker (see [step 6](#6-run-the-pipeline)). `SCRAPER_USER_AGENT` is the User-Agent sent by the FSA and Ofsted scrapers (it is polite to give a contact, e.g. `MyScraper/1.0 (you@example.com)`; by default it points at this repository). `_AIRFLOW_WWW_USER_USERNAME` and `_AIRFLOW_WWW_USER_PASSWORD` change the admin account created at init (both default to `airflow`).
 
 ### 2. Initialize Airflow
 
@@ -86,6 +86,8 @@ docker compose ps
 ```
 
 Then open the Airflow UI at http://localhost:8080 and log in with `airflow` / `airflow` (unless you overrode the credentials in `.env`).
+
+The published ports (Airflow, `project-db`, `project-mongo` and `project-redis`) are only reachable from your own machine (`127.0.0.1`): the default passwords are public. Every long-running service restarts on its own with Docker (`restart: always`), unless you stopped it.
 
 To stop the stack: `docker compose down` (add `-v` to also delete the databases' volumes, which requires running step 2 again).
 
@@ -150,14 +152,14 @@ Every scraping, loading, staging and warehouse step runs a script of `docker_scr
 docker compose -f docker-compose.scripts.yaml build
 ```
 
-The DAGs read the network the launched containers join from the `DOCKER_NETWORK` variable in `.env`, which is empty by default. For `project-db`, `project-mongo` and `project-redis` to resolve from those containers, set it to the Compose network of this project. Find it with `docker network ls` (it is `<folder-name>_default`, e.g. `de-project_default`), then recreate the containers (`docker compose up -d`) so they pick up the change.
+The DAGs read the network the launched containers join from the `DOCKER_NETWORK` variable in `.env`; when it is empty, Compose uses `de-project_default`. For `project-db`, `project-mongo` and `project-redis` to resolve from those containers, it must be the Compose network of this project: set it if yours has another name. Find it with `docker network ls` (it is `<folder-name>_default`, e.g. `de-project_default`), then recreate the containers (`docker compose up -d`) so they pick up the change.
 
 ### 6. Run the pipeline
 
-DAGs are created paused. In the UI, un-pause the four DAGs: `fsa_landing`, `ofsted_landing`, `staging_load` and `warehouse_load`. The landing DAGs run on their schedule, or trigger them by hand; when a full run is loaded, `staging_load` then `warehouse_load` start on their own.
+DAGs are created paused. In the UI, un-pause the four DAGs: `fsa_landing`, `ofsted_landing`, `staging_load` and `warehouse_load`. The landing DAGs run on their schedule, or trigger them by hand; when a full run is loaded, `staging_load` then `warehouse_load` start on their own. A DAG that is paused at that moment is not started, even after you un-pause it: trigger it by hand.
 
 - **For a test**, trigger `fsa_landing` with `sample` ticked. A sample run does not start the rest of the chain: trigger `staging_load` with its run id in `fsa_run`, then, once that has succeeded, trigger `warehouse_load` with `include_sample` ticked to build the separate `warehouse_test.duckdb`. `warehouse_load` also starts on its own after `staging_load`, but that run leaves the sample out, and fails if staging holds partial data. **Do not stage a sample run in the database used for the real results**: staged after a complete run, it can hide rows from the warehouse, and no check detects it.
-- **For real results**, first set `STAGING_SAMPLE_PERCENT=100` in `.env` and run `docker compose up -d`. By default, staging copies only 5% of the FSA establishments and Ofsted schools: such a run is logged as partial, and `warehouse_load` fails instead of building the real warehouse from it. At 100, `staging_load` with empty params also restages the partial runs still in MongoDB. See [complete and partial runs](docs/staging/README.md#complete-and-partial-runs) and [`docs/staging/memory.md`](docs/staging/memory.md).
+- **For real results**, staging must copy 100% of the data. Leave `STAGING_SAMPLE_PERCENT` empty in `.env`: staging uses 100% if Docker has at least 3.5 GiB of memory in total, otherwise 5%. With `STAGING_SAMPLE_PERCENT=100` and less memory, `staging_load` stops at its first task with an error. A run copied at less than 100% is logged as partial, and `warehouse_load` fails instead of building the real warehouse from it. At 100%, `staging_load` with empty params also restages the partial runs loaded in MongoDB. If your runs were loaded before 2026-11-30, [load them again once](docs/staging/README.md#runs-loaded-before-the-markers), or staging ignores them. See [complete and partial runs](docs/staging/README.md#complete-and-partial-runs) and [`docs/staging/memory.md`](docs/staging/memory.md).
 
 ### Landing DAGs: FSA and Ofsted scraping into MongoDB
 
@@ -196,7 +198,7 @@ data/landing/ofsted/20261114T060000/
   - Clearing a failed run starts again from `prepare_fsa`, which rebuilds the queue from the files: finished authorities are never fetched twice.
 
   For a test, trigger `fsa_landing` by hand with **`sample`** ticked: only the authorities of the `la_ids` parameter are fetched (comma-separated FSA `LocalAuthorityId` values; default `321,326,397`: Isles of Scilly, about 140 establishments, Bath and North East Somerset, about 1,800, and Leeds, about 7,700). Why every establishment and not only the schools: [ADR 0001](docs/adr/0001-landing-keeps-the-whole-source-scope.md).
-- **Ofsted** (`ofsted_scraper`): the gov.uk page has no stable download link, so the scraper reads the publication page and downloads the `latest_inspections` CSV with the newest date in its name. `ofsted_landing` has an optional parameter `url` to land a specific CSV (e.g. an older month) instead. All rows are kept.
+- **Ofsted** (`ofsted_scraper`): the gov.uk page has no stable download link, so the scraper reads the publication page and downloads the `latest_inspections` CSV with the newest date in its name. `ofsted_landing` has an optional parameter `url` to land a specific CSV (e.g. an older month) instead. An older month never replaces a newer one in staging: it only adds its missing inspections and schools ([ADR 0005](docs/adr/0005-staging-keeps-history-and-tracks-last-seen.md)). All rows are kept.
 
 **What lands in MongoDB.** `mongo_loader` reads the manifest and inserts one document per record into the `project` database of `project-mongo`:
 
@@ -225,7 +227,9 @@ Every document carries two dates, copied from its file in the manifest (see [CON
 
 `sample` is `true` for the documents of a sample run (a test on a few authorities) and `false` for a full run; Ofsted runs are always full. Sample and full runs share the collections, so anything that reads them as the state of the source must keep only `sample: false`. The manifest must say which it is: the loader refuses a manifest without `sample`.
 
-The loading is **append-only**: every run adds its documents and never changes the earlier ones, which is how the rating history builds up (the FSA API only exposes the latest rating of each business). A unique index on `(run_id, source_key)` makes a retry safe: documents already loaded for that run are skipped, not duplicated.
+The loading is **append-only**: every run adds its documents and never changes the earlier ones, which is how the rating history builds up (the FSA API only exposes the latest rating of each business). A unique index on `(run_id, source_key)` makes a retry safe: documents already loaded for that run are skipped, not duplicated. Once a whole run is in, the loader marks it in the `loaded_runs` collection. Staging only reads the runs that have this marker ([ADR 0007](docs/adr/0007-only-runs-marked-as-loaded-are-read.md)).
+
+Known limit of the FSA data: the API does not always keep the same order from one page to the next, so about 50 establishments (0.01%) are missing from each full run (see [the staging documentation](docs/staging/README.md#complete-and-partial-runs)).
 
 Needs `HOST_DATA_DIR` in `.env` (see [step 1](#1-configure-the-env-file)), the `project-mongo` and `project-redis` connections ([step 4](#4-configure-the-project-database-connection-in-the-airflow-ui)), `DOCKER_NETWORK` set to the Compose network so `project-mongo` and `project-redis` resolve, and the `fsa-scraper`, `ofsted-scraper` and `mongo-loader` images built ([step 5](#5-build-the-script-images)).
 
@@ -260,7 +264,7 @@ A rerun of `prepare` with the same `--run-id` resumes: the authorities already c
 
 The project's scripts run **outside of Airflow's container**, each in its own image. This keeps their dependencies away from Airflow's, and lets Airflow only schedule and monitor them. To add one, follow a small existing script: `docker_scripts/mongo_loader`, and the `load_into_mongo` task that runs it in `dags/ofsted_landing.py`.
 
-1. Create `docker_scripts/<your_script>/` with its `main.py`, its own `requirements.txt` and its `Dockerfile` (with `PYTHONUNBUFFERED=1`, so the logs show up in the Airflow task log).
+1. Create `docker_scripts/<your_script>/` with its `main.py`, its own `requirements.txt` (every package with a fixed version, dependencies included: copy the `pip freeze` of an image that works) and its `Dockerfile` (with `PYTHONUNBUFFERED=1`, so the logs show up in the Airflow task log).
 2. Read the arguments from the command line, and the configuration and credentials from environment variables. Never hardcode credentials. Exit with 0 (ok), 1 (failure) or 2 (bad configuration): Airflow fails the task on any code other than 0.
 3. Declare it in `docker-compose.scripts.yaml` (with its own `build:` and `image:`), and build it with `docker compose -f docker-compose.scripts.yaml build <service>`. Rebuild it after every change.
 4. Run it from a DAG with a `DockerOperator`: the `image`, the arguments in `command`, the configuration in `environment` and the passwords in `private_environment`, both taken from the Airflow connections. Set `network_mode` to `DOCKER_NETWORK` to reach the project's databases ([step 5](#5-build-the-script-images)), and mount `HOST_DATA_DIR` at `/data` if it needs the project's files.
@@ -283,7 +287,8 @@ Everything about it is in [`docs/staging/`](docs/staging/README.md):
   [data-quality results](docs/staging/dq-results.md);
 - the decisions: [ADR 0003](docs/adr/0003-schools-matched-to-fsa-districts-by-postcode.md),
   [0004](docs/adr/0004-staging-quarantines-rows-and-fails-whole-runs.md),
-  [0005](docs/adr/0005-staging-keeps-history-and-tracks-last-seen.md).
+  [0005](docs/adr/0005-staging-keeps-history-and-tracks-last-seen.md),
+  [0007](docs/adr/0007-only-runs-marked-as-loaded-are-read.md).
 
 Quick start (with `project-db` and `project-mongo` up and a landed run `R`):
 
@@ -357,7 +362,7 @@ From a notebook, open the DuckDB file with `read_only=True` and close it when do
 
 ### Validation results
 
-The latest test results are in [`docs/warehouse/README.md`](docs/warehouse/README.md#test-status-2026-11-30). They come from sample data, not from a full FSA run.
+The latest test results are in [`docs/warehouse/README.md`](docs/warehouse/README.md#test-status-2026-11-30). They come from a full FSA run and a full Ofsted run.
 
 ### Design decisions and limitations
 
@@ -370,7 +375,8 @@ The latest test results are in [`docs/warehouse/README.md`](docs/warehouse/READM
 - Multi-run SCD Type 2 behaviour has not yet been validated using actual institution changes.
 - Public holiday information is not currently populated.
 - Sample results are not representative of England as a whole.
-- Production execution requires complete staging data (`STAGING_SAMPLE_PERCENT=100`, see [`docs/staging/memory.md`](docs/staging/memory.md)). Sample and production warehouse databases should remain separate.
+- Production execution requires complete staging data (copied at 100%, see [`docs/staging/memory.md`](docs/staging/memory.md)). Sample and production warehouse databases should remain separate.
 - Q1-Q5 follow the agreed query definitions (2026-11-30): Q1 scores hygiene as `rating * 20`, adds the Hygiene Violation Rate and keeps every authority with a `rank`; Q4 is the inspection-age question (it replaced the historical-improvement query). The school band is the worst **composite** grade.
-- Q4's reference date is the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`), not a fixed date.
+- Q4's reference date is the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`), not a fixed date. Its food inspection age uses only the venues rated 0-5 with a real inspection date.
+- Only schools with a graded inspection have a score (14,766 of 21,926 in the October 2026 release). Q1 can rank an authority with very few of them: City of London, first, has one.
 - Q2, Q3 and Q5 keep data-gap conditions (authorities with FSA data, venues with a full postcode, schools with coordinates and a region), so a lack of data is not read as a result. They are listed with the other differences from the report in [`docs/staging/data-dictionary-changes.md`](docs/staging/data-dictionary-changes.md).
