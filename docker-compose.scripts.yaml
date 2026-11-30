@@ -23,12 +23,6 @@ services:
     build: ./docker_scripts/mongo_loader
     image: mongo-loader:latest
 
-  warehouse-setup:
-    build: ./docker_scripts/warehouse_setup
-    image: warehouse-setup:latest
-    volumes:
-      - ./data:/data
-
   warehouse-dbt:
     build: ./docker_scripts/warehouse_dbt
     image: warehouse-dbt:latest
