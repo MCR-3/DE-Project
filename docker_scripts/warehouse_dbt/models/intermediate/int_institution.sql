@@ -9,7 +9,9 @@ WITH completed_runs AS (
 ),
 
 -- The run that defines the current state of each source (a row last seen in an older run is Closed).
--- docs/staging/warehouse-contract.md, "Which runs to read": the latest COMPLETE full run, highest run_id.
+-- docs/staging/warehouse-contract.md, "Which runs to read": the latest COMPLETE full run. For Ofsted, the
+-- one with the latest release (published_date), then the highest run_id: an older release can be landed
+-- later. FSA runs have no published_date here: the highest run_id.
 -- A sample run (a few authorities) or a partial run (copied below 100 % by staging) must never be the
 -- latest run: if it were, every row it does not have would be marked Closed. Only with include_sample,
 -- and only for a source that has no complete full run at all, the sample or partial run staged last
@@ -17,10 +19,13 @@ WITH completed_runs AS (
 -- run_id). tests/only_complete_runs.sql checks that no other run changed the rows since the latest run.
 full_latest AS (
 
-    SELECT source, MAX(run_id) AS run_id
+    SELECT source, run_id
     FROM {{ source('staging', 'stg_load_log') }}
     WHERE NOT sample AND complete
-    GROUP BY source
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY source
+        ORDER BY published_date DESC NULLS LAST, run_id DESC
+    ) = 1
 
 ),
 
