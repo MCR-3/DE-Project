@@ -1,5 +1,1 @@
-pandas
-psycopg2-binary
-sqlalchemy
 apache-airflow-providers-docker
-xlsx2csv
