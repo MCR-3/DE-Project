@@ -18,6 +18,7 @@ The two **landing DAGs** (`fsa_landing` and `ofsted_landing`) scrape the UK food
 - [Adding a script](#adding-a-script)
 - [Staging](#staging)
 - [Data Warehouse and Analytical Queries](#data-warehouse-and-analytical-queries)
+- [Pipeline graphs](#pipeline-graphs)
 - [Results](#results)
 
 ## Services
@@ -381,6 +382,42 @@ The latest test results are in [`docs/warehouse/README.md`](docs/warehouse/READM
 - Q4's reference date is the latest FSA fetch date in the warehouse (`MAX(last_fetch_date)`), not a fixed date. Its food inspection age uses only the venues rated 0-5 with a real inspection date.
 - Only schools with a graded inspection have a score (14,766 of 21,926 in the October 2026 release). Q1 can rank an authority with very few of them: City of London, first, has one.
 - Q2, Q3 and Q5 keep data-gap conditions (authorities with FSA data, venues with a full postcode, schools with coordinates and a region), so a lack of data is not read as a result. They are listed with the other differences from the report in [`docs/staging/data-dictionary-changes.md`](docs/staging/data-dictionary-changes.md).
+
+## Pipeline graphs
+
+The four DAGs run one after the other through Airflow Assets: `fsa_landing` or `ofsted_landing` → `staging_load` → `warehouse_load`. The task graphs come from the Airflow UI, the lineage graph from the dbt docs.
+
+### Airflow DAGs
+
+#### `fsa_landing`
+
+Saves the FSA data with several Fetchers in parallel (`fetch_fsa` is a mapped task), then loads it into MongoDB. `fsa_landed` updates the Asset that starts `staging_load`, except for a sample run.
+
+![Task graph of the fsa_landing DAG](img/fsa_landing-graph.png)
+
+#### `ofsted_landing`
+
+Saves the Ofsted CSV, then loads it into MongoDB. `load_into_mongo` updates the Asset that starts `staging_load`.
+
+![Task graph of the ofsted_landing DAG](img/ofsted_landing-graph.png)
+
+#### `staging_load`
+
+Copies the FSA and Ofsted runs from MongoDB to PostgreSQL and stages them. The postcodes are fetched once `establishments` and `schools` are done. `staging_done` updates the Asset that starts `warehouse_load`, once the three `finalize_*` tasks have succeeded.
+
+![Task graph of the staging_load DAG](img/staging_load-graph.png)
+
+#### `warehouse_load`
+
+Builds and tests the dbt project, one task per layer.
+
+![Task graph of the warehouse_load DAG](img/warehouse_load-graph.png)
+
+### dbt lineage
+
+Lineage of the dbt project `docker_scripts/warehouse_dbt`, from the staging tables (green) to the five marts. The blue nodes are the models, the `institution_snapshot` snapshot and the three singular tests (`only_complete_runs`, `unique_inspection_measure` and `valid_normalised_score`).
+
+![Lineage graph of the dbt project](img/warehouse_dbt-graph.png)
 
 ## Results
 
