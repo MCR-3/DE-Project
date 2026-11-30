@@ -18,9 +18,17 @@ _Avoid_: Complete extract, all
 A run limited to a small, chosen subset of the source (for FSA, a few local authorities), made for testing and never to be read as the state of the whole source.
 _Avoid_: Extract, test extract, subset
 
+**Loaded run**:
+A run whose landed records are all in MongoDB, as marked at the very end of its load; a run still being loaded, or whose load failed, is not one, and nothing reads it.
+_Avoid_: Landed run (its files may not be in MongoDB yet), complete run (that is about staging)
+
 **Complete run**:
-A full run whose landed records have all been copied into staging; only complete runs describe the state of a source.
-_Avoid_: Full run (that is about what was landed), finished run
+A full run whose loaded records have all been copied into staging; only complete runs describe the state of a source. It does not prove that the source returned everything.
+_Avoid_: Full run (that is about what was landed), loaded run (that is about MongoDB), finished run
+
+**Latest run**:
+The complete run that gives the current state of a source: for Ofsted, the one with the latest published date, then the most recent run; for the FSA, the most recent run.
+_Avoid_: Last run, newest load
 
 **Partial run**:
 A full run of which staging has copied only a share of the landed records; never to be read as the state of the source.
