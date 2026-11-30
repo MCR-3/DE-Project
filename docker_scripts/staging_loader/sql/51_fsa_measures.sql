@@ -22,7 +22,9 @@ ANALYZE fsa_rated;
 
 CREATE TEMP TABLE fsa_measure AS
 SELECT f.source_key, f.fsa_inspection_id, m.measure_code, v.value AS level_text,
-       CASE WHEN v.value ~ '^\d{1,4}$' THEN v.value::SMALLINT END AS raw_score,
+       -- the overall rating is a score only when it is 0-5
+       CASE WHEN v.value ~ CASE WHEN m.is_overall THEN '^[0-5]$' ELSE '^\d{1,4}$' END
+            THEN v.value::SMALLINT END AS raw_score,
        m.is_overall, m.min_value, m.max_value,
        -- sub-scores: the value is a score descriptor of its category
        CASE WHEN m.is_overall THEN TRUE
@@ -37,8 +39,8 @@ CROSS JOIN LATERAL (
                 ELSE staging.blank_to_null(f.payload->'scores'->>m.source_field) END AS value
 ) v
 WHERE v.value IS NOT NULL;                                            -- 5-10 missing sub-score: no row
--- the overall rating is a score only when it is 0-5
-UPDATE fsa_measure SET raw_score = NULL WHERE is_overall AND level_text !~ '^[0-5]$';
+-- no UPDATE of fsa_measure before this index: the index could not be used in this transaction
+-- (pg_index.indcheckxmin), and the checks below would read the whole table once per rating
 CREATE INDEX ON fsa_measure (source_key);
 ANALYZE fsa_measure;
 
