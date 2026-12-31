@@ -1127,3 +1127,9 @@ docker run --rm -v "$PWD:/repo" --entrypoint python warehouse-dbt:latest /repo/s
 ```
 
 The quality figures of `index.html` (section "What keeps the results trustworthy") and the comments around the answers in `pipeline.js` are written by hand: check them after a refresh. The fonts in `site/fonts/` are under the SIL Open Font License.
+
+### Publishing on GitHub Pages
+
+The workflow `.github/workflows/pages.yml` publishes `site/` (without the export script) at https://mcr-3.github.io/DE-Project/. It runs on every push to `main` that changes `site/`, or by hand (Actions > Publish demo pages > Run workflow).
+
+It needs one setting, made once by a repository admin **before** the first run: Settings > Pages > Build and deployment > Source: **GitHub Actions**. Without it, the workflow fails. The site is public, and `demo-data.js` is published as committed: the workflow cannot refresh it, because the warehouse only exists on the machine that built it.
