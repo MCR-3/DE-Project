@@ -50,6 +50,16 @@ _Avoid_: Job queue, task list
 One of the parallel units of a FSA run that takes one authority at a time from the Authority queue and saves all of its pages, resuming from the last saved page if the authority was interrupted.
 _Avoid_: Worker (reserved for Airflow's Celery workers), consumer, scraper
 
+### Demo
+
+**Demo export**:
+A dated copy of the figures the demo pages show, taken from the warehouse and refused if it does not match the five official results.
+_Avoid_: Live data, extract, dump
+
+**Query trace**:
+The recorded steps of one of the five questions, from the warehouse tables to the answer, each with the rows read, kept and left out and the reason; replayed by the demo, never computed live.
+_Avoid_: Query plan (that is DuckDB's), live query, simulation
+
 ### FSA food hygiene
 
 **Rating**:
