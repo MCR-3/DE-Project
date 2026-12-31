@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1200">
+<title>DE-Project: school inspections and food hygiene in England</title>
+<meta name="description" content="A data pipeline that joins England's school inspections with its food hygiene ratings: sources, safeguards and technical choices.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="top"><nav class="wrap" aria-label="Main">
+  <strong>DE-Project</strong>
+  <a href="index.html" aria-current="page">The project</a>
+  <a href="pipeline.html">Pipeline and questions</a>
+  <a href="https://github.com/MCR-3/DE-Project">Source code</a>
+</nav></div>
+
+<main>
+<section class="hero"><div class="wrap">
+  <div>
+    <h1>Is the food around a school as good as the school?</h1>
+    <p class="lead">England inspects its schools and its food businesses, but publishes the results in two registers that share no identifier. This project collects both, places them on the same map, and answers five questions that neither can answer alone.</p>
+    <a class="go" href="pipeline.html#questions">Run the five questions</a>
+    <dl class="facts">
+      <div><dt>open schools</dt><dd data-n="activeSchools">21,926</dd></div>
+      <div><dt>food venues</dt><dd data-n="venues">505,694</dd></div>
+      <div><dt>local authorities</dt><dd data-n="authorities">298</dd></div>
+      <div><dt>inspection measures</dt><dd data-n="facts">1,938,184</dd></div>
+    </dl>
+  </div>
+  <figure>
+    <svg id="map" role="img" aria-label="Map of England drawn with one dot per small area, sized by the number of records"></svg>
+    <figcaption class="mapbar">
+      <span class="soft">Dot size: records in the area.<br>Stray dots: locations as recorded</span>
+      <span class="toggle" role="group" aria-label="Records shown on the map">
+        <button type="button" data-map="venue" aria-pressed="true"><i class="dot venue"></i>Food venues</button>
+        <button type="button" data-map="school" aria-pressed="false"><i class="dot school"></i>Schools</button>
+      </span>
+    </figcaption>
+  </figure>
+</div></section>
+
+<section id="problem"><div class="wrap split">
+  <header><h2>Five questions, two registers</h2>
+    <p>A parent, a council or a regulator can look up one school or one takeaway. Comparing them across a whole area takes a shared geography, a shared scale and a shared date.</p></header>
+  <ol class="qs">
+    <li><span class="disc">1</span><a href="pipeline.html#q1">Which five local authorities have the best combined score for schools and food hygiene?</a></li>
+    <li><span class="disc">2</span><a href="pipeline.html#q2">Are there educational food deserts, with highly rated schools but no food venue rated 4 or 5?</a></li>
+    <li><span class="disc">3</span><a href="pipeline.html#q3">What share of failing food venues sits in the same postcode as an Inadequate school?</a></li>
+    <li><span class="disc">4</span><a href="pipeline.html#q4">Which authorities have waited longest since their last inspections, for both schools and food?</a></li>
+    <li><span class="disc">5</span><a href="pipeline.html#q5">Which regions have the most venues awaiting inspection around schools that require improvement?</a></li>
+  </ol>
+</div></section>
+
+<section id="sources"><div class="wrap split">
+  <header><h2>Where the data comes from, and why there</h2>
+    <p>Ratings are read from the body that issues them, never from a site that republishes them. Each source keeps its colour through both pages.</p></header>
+  <div>
+    <article class="source school"><h3>Ofsted, latest inspections</h3>
+      <p>The monthly file of the schools inspectorate, published on gov.uk: one row per state-funded school, 76 columns.</p>
+      <div><h4>Why this one</h4>It is the inspectorate's own record, covers every state-funded school in one file, and gives the grade of each judgement, not only a headline.</div>
+      <div><h4>What to watch</h4>There is no stable download link, so the scraper finds the newest file on the page. Two grading systems coexist since the 2025 reform.</div></article>
+    <article class="source venue"><h3>Food Standards Agency, hygiene ratings API</h3>
+      <p>The public register behind the hygiene stickers on restaurant doors, from 0 to 5, for every English authority.</p>
+      <div><h4>Why this one</h4>It is the official register, open without a key, and gives the rating, its three sub-scores and most coordinates.</div>
+      <div><h4>What to watch</h4>It only shows the present: a rating that changes is gone. Saving every run is the only way to build a history.</div></article>
+    <article class="source place"><h3>postcodes.io</h3>
+      <p>An open lookup that turns a postcode into coordinates and an official district code.</p>
+      <div><h4>Why it is needed</h4>Ofsted names the education authority, often a county. The FSA names the food authority, a district. Matched by name, about 42% of schools found no partner.</div>
+      <div><h4>What to watch</h4>Closed postcodes have no district. The nearest live one within 2 km is used, if it agrees with the school's authority.</div></article>
+    <h3 style="margin:26px 0 12px">What was deliberately left aside</h3>
+    <ul class="limits">
+      <li><b>Searching the FSA once per school.</b> About 22,000 calls instead of 2,600, with a matching rule frozen on the day of the download.</li>
+      <li><b>Keeping only the venues labelled as schools.</b> School kitchens are often registered as restaurants, caterers or caring premises, and would be lost.</li>
+      <li><b>Scotland, Wales and Northern Ireland.</b> Ofsted inspects England only, and Scotland rates food on a different scale.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section id="running"><div class="wrap">
+  <h2 style="max-width:16em;margin-bottom:36px">Each stage starts only when the previous one has succeeded</h2>
+  <div class="chain">
+    <div class="stack">
+      <div class="venue"><code>fsa_landing</code>Every Monday, 02:00 UTC, inside the hours the FSA asks for</div>
+      <div class="school"><code>ofsted_landing</code>On the 14th of each month, after the usual release</div>
+    </div>
+    <svg viewBox="0 0 28 20" aria-hidden="true"><path d="M2 10h23M18 3l7 7-7 7"/></svg>
+    <div><code>staging_load</code>Starts when either source has landed in full. Types, checks and matches the records.</div>
+    <svg viewBox="0 0 28 20" aria-hidden="true"><path d="M2 10h23M18 3l7 7-7 7"/></svg>
+    <div><code>warehouse_load</code>Starts when staging has succeeded. Builds and tests the star schema.</div>
+  </div>
+</div>
+<div class="wrap split">
+  <header><h2>What keeps the results trustworthy</h2>
+    <p>Figures from the full runs of 30 November 2026, taken from the project's data-quality log.</p></header>
+  <div class="guards">
+    <div><span class="num">0</span><h3>Unexplained rows</h3>Every record received must end up loaded, quarantined, replaced by a newer one or excluded on purpose. Otherwise the run is not closed.</div>
+    <div><span class="num">16</span><h3>Venues in quarantine</h3>Out of 505,774, all for impossible coordinates. A bad row is set aside with its reason and never blocks the others.</div>
+    <div><span class="num">5%</span><h3>The limit before a run is refused</h3>Too many bad rows, or fewer than 90% of the previous run's rows, means the source changed. Nothing is loaded.</div>
+    <div><span class="num">3</span><h3>Schools without an authority</h3>Out of 21,926. The match goes through the postcode and a list of 296 districts reviewed by hand.</div>
+    <div><span class="num">2 min</span><h3>To recover from a crash</h3>Each downloader holds an authority on a short lease. If it dies, another resumes after the last saved page.</div>
+    <div><span class="num">4 / s</span><h3>Requests to the FSA, at most</h3>The cap is shared by all downloaders. If the API asks to slow down, they all pause.</div>
+    <div><span class="num">1</span><h3>Marker per finished load</h3>MongoDB fills in batches. A run is invisible to the next stage until its marker says that everything is in.</div>
+    <div><span class="num">57</span><h3>Checks on the warehouse build</h3>Models, keys, links and value ranges. If one fails, the layers after it are not built.</div>
+  </div>
+</div></section>
+
+<section id="choices"><div class="wrap split">
+  <header><h2>Technical choices, and their alternatives</h2>
+    <p>The main ones are explained in the repository, in seven <a href="https://github.com/MCR-3/DE-Project/tree/main/docs/adr">decision records</a>.</p></header>
+  <table class="choices">
+    <thead><tr><th>Choice</th><th>Why</th><th>Instead of</th></tr></thead>
+    <tbody>
+      <tr><td>MongoDB for the raw data</td><td>Records are kept exactly as received, whatever their shape. A mistake further on can be corrected and replayed.</td><td>Filtering or matching while downloading</td></tr>
+      <tr><td>PostgreSQL for staging</td><td>Checks, loads and quarantine share one transactional database, so they can never disagree.</td><td>A quarantine kept in MongoDB, outside the transaction</td></tr>
+      <tr><td>DuckDB and dbt for the warehouse</td><td>One file holds the star schema. dbt builds it in layers and tests each one.</td><td>Running the analysis on the staging database</td></tr>
+      <tr><td>A Redis queue for the download</td><td>Up to eight downloaders share 298 authorities, largest first. Files on disk stay the source of truth.</td><td>One Airflow task per authority, about 300 containers a run</td></tr>
+      <tr><td>Airflow Assets between stages</td><td>A stage starts on a success, not at an hour when the previous one should be done.</td><td>Fixed times, one giant DAG, or a DAG that calls the others</td></tr>
+      <tr><td>One container per script</td><td>Each script has its own pinned dependencies and can run without Airflow.</td><td>Installing everything in the Airflow image</td></tr>
+      <tr><td>History that is never deleted</td><td>Each row remembers the last run that saw it. A closed school keeps its past inspections.</td><td>Replacing everything at each run</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<section id="limits"><div class="wrap split">
+  <header><h2>What the results cannot say</h2></header>
+  <ul class="limits">
+    <li><b>A third of schools have no score.</b> Only 14,766 of 21,926 have a graded inspection. City of London ranks first on the strength of a single school.</li>
+    <li><b>About 50 venues are missing from each run.</b> The FSA API sometimes changes its order between two pages, which affects 0.01% of records.</li>
+    <li><b>The history is young.</b> Changes to a school or a venue are tracked from the first run, not before, and this has not yet been tested on real changes over several runs.</li>
+    <li><b>Nearby is not the same as linked.</b> The questions describe where things are. They do not show that a school affects its neighbours, or the reverse.</li>
+  </ul>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <p>Food data fetched on <span data-d="fsaDate">30 November 2026</span>. School data as at <span data-d="ofstedDate">31 October 2026</span>. This page is a dated copy and does not update itself.</p>
+  <p>Contains public sector information from Ofsted and the Food Standards Agency, licensed under the Open Government Licence v3.0. This is an independent project, not affiliated with either body.</p>
+</div></footer>
+
+<script src="demo-data.js"></script>
+<script>
+const { meta, map } = window.DEMO;
+document.querySelectorAll("[data-n]").forEach(e => e.textContent = meta[e.dataset.n].toLocaleString("en-GB"));
+document.querySelectorAll("[data-d]").forEach(e => e.textContent = new Date(meta[e.dataset.d] + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }));
+const svg = document.getElementById("map"), W = 470, H = 560, cells = [];
+for (let i = 0; i < map.length; i += 4) cells.push(map.slice(i, i + 4));
+const xs = cells.map(c => c[0]), ys = cells.map(c => c[1]), x0 = Math.min(...xs), y1 = Math.max(...ys);
+const step = Math.min((W - 14) / (Math.max(...xs) - x0), (H - 14) / (y1 - Math.min(...ys)));
+svg.setAttribute("viewBox", `0 0 ${W} ${(y1 - Math.min(...ys)) * step + 14}`);
+function draw(kind) {
+  const k = kind === "venue" ? 2 : 3, max = Math.max(...cells.map(c => c[k]));
+  svg.innerHTML = `<g class="${kind}">` + cells.filter(c => c[k]).map(c =>
+    `<circle cx="${(7 + (c[0] - x0) * step).toFixed(1)}" cy="${(7 + (y1 - c[1]) * step).toFixed(1)}" r="${(0.9 + 6.2 * Math.sqrt(c[k] / max)).toFixed(2)}"/>`).join("") + "</g>";
+  document.querySelectorAll("[data-map]").forEach(b => b.setAttribute("aria-pressed", b.dataset.map === kind));
+}
+document.querySelectorAll("[data-map]").forEach(b => b.onclick = () => draw(b.dataset.map));
+draw("venue");
+</script>
+</body>
+</html>

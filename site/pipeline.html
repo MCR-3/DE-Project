@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1200">
+<title>Pipeline and questions | DE-Project</title>
+<meta name="description" content="Follow one school through every layer of the pipeline, then replay the five analytical questions step by step.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="top"><nav class="wrap" aria-label="Main">
+  <strong>DE-Project</strong>
+  <a href="index.html">The project</a>
+  <a href="pipeline.html" aria-current="page">Pipeline and questions</a>
+  <a href="https://github.com/MCR-3/DE-Project">Source code</a>
+</nav></div>
+
+<main>
+<section class="page-head" id="journey"><div class="wrap">
+  <h1>Follow one school from a CSV line to a score</h1>
+  <p class="lead">Croxley Danes School is one of 21,926 schools in the file. Pick a layer to see what its record looks like there, and what has just changed.</p>
+  <div class="layers" role="tablist" aria-label="Pipeline layers" id="layers"></div>
+  <div class="layer" id="layer" role="tabpanel" tabindex="0"></div>
+</div></section>
+
+<section id="questions"><div class="wrap">
+  <h2>Run the five questions</h2>
+  <p class="lead soft" style="margin-top:14px;max-width:46em">Each run replays the real query on the warehouse tables: what is read, what is left out and why, then the answer. The counts were recorded on data fetched on <span id="asof"></span>, so nothing is computed live.</p>
+  <div class="tabs" role="tablist" aria-label="Questions" id="tabs"></div>
+  <div class="player" id="player" role="tabpanel">
+    <div class="ask">
+      <h3 id="ask"></h3>
+      <div class="controls">
+        <button type="button" id="prev">Back</button>
+        <button type="button" id="play">Run query</button>
+        <button type="button" id="next">Next</button>
+        <button type="button" id="skip">Show answer</button>
+      </div>
+    </div>
+    <div class="thread" id="thread"></div>
+    <div class="stage" id="stage"></div>
+    <p class="sr" id="status" aria-live="polite"></p>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <p>SQL excerpts are quoted from the dbt models of the project. Food venues appear by their FSA identifier only.</p>
+  <p>Contains public sector information from Ofsted and the Food Standards Agency, licensed under the Open Government Licence v3.0. This is an independent project, not affiliated with either body.</p>
+</div></footer>
+<div id="tip" hidden></div>
+
+<script src="demo-data.js"></script>
+<script src="pipeline.js"></script>
+</body>
+</html>
