@@ -20,6 +20,7 @@ The two **landing DAGs** (`fsa_landing` and `ofsted_landing`) scrape the UK food
 - [Data Warehouse and Analytical Queries](#data-warehouse-and-analytical-queries)
 - [Pipeline graphs](#pipeline-graphs)
 - [Results](#results)
+- [Demo pages](#demo-pages)
 
 ## Services
 
@@ -1111,3 +1112,24 @@ Number of local authorities in each category:
 
 - A venue near several schools of the same region is counted once.
 - The density is not adjusted for the total number of venues in each region.
+
+## Demo pages
+
+`site/` holds two static pages in English, made for a desktop screen. They need no server: open `site/index.html` in a browser.
+
+- `index.html` presents the project: the questions, the sources, the safeguards, the technical choices and the limits.
+- `pipeline.html` follows one school through every layer, then replays the five questions step by step (rows read, kept and left out, SQL excerpt, answer).
+
+The pages do not query the database. They read `site/demo-data.js`, written by `site/export_demo.py` from `data/warehouse/warehouse.duckdb` (read-only) and the landed Ofsted file. The script writes nothing if a step has unexplained rows, if an SQL excerpt is no longer in its dbt model, or if a result differs from `gold.mart_q1` to `gold.mart_q5`. To refresh the data after a `warehouse_load`, run it with the `warehouse-dbt` image, which has DuckDB:
+
+```bash
+docker run --rm -v "$PWD:/repo" --entrypoint python warehouse-dbt:latest /repo/site/export_demo.py
+```
+
+The quality figures of `index.html` (section "What keeps the results trustworthy") and the comments around the answers in `pipeline.js` are written by hand: check them after a refresh. The fonts in `site/fonts/` are under the SIL Open Font License.
+
+### Publishing on GitHub Pages
+
+The workflow `.github/workflows/pages.yml` publishes `site/` (without the export script) at https://mcr-3.github.io/DE-Project/. It runs on every push to `main` that changes `site/`, or by hand (Actions > Publish demo pages > Run workflow).
+
+It needs one setting, made once by a repository admin **before** the first run: Settings > Pages > Build and deployment > Source: **GitHub Actions**. Without it, the workflow fails. The site is public, and `demo-data.js` is published as committed: the workflow cannot refresh it, because the warehouse only exists on the machine that built it.
